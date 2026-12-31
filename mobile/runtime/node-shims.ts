@@ -180,6 +180,119 @@ function promisify(fn: unknown): unknown {
   return wrapped
 }
 
+type SeenPairs = WeakMap<object, Set<object>>
+
+function ownPropertyKeys(value: object): (string | symbol)[] {
+  const keys: (string | symbol)[] = Object.keys(value)
+  for (const symbol of Object.getOwnPropertySymbols(value)) {
+    if (Object.prototype.propertyIsEnumerable.call(value, symbol)) keys.push(symbol)
+  }
+  return keys
+}
+
+function sameOwnProperties(a: object, b: object, seen: SeenPairs): boolean {
+  const keysA = ownPropertyKeys(a)
+  if (keysA.length !== ownPropertyKeys(b).length) return false
+  const recordA = a as Record<string | symbol, unknown>
+  const recordB = b as Record<string | symbol, unknown>
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    if (!deepStrictEqualValue(recordA[key], recordB[key], seen)) return false
+  }
+  return true
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false
+  }
+  return true
+}
+
+function viewBytes(view: ArrayBufferView): Uint8Array {
+  return new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+}
+
+function deepStrictEqualValue(a: unknown, b: unknown, seen: SeenPairs): boolean {
+  if (a === b) return true
+  if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b)
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
+  const known = seen.get(a)
+  if (known?.has(b)) return true
+  if (known) known.add(b)
+  else seen.set(a, new Set([b]))
+
+  const tag = Object.prototype.toString.call(a)
+  if (tag === '[object Date]') {
+    const timeA = (a as Date).getTime(), timeB = (b as Date).getTime()
+    return (timeA === timeB || (Number.isNaN(timeA) && Number.isNaN(timeB))) && sameOwnProperties(a, b, seen)
+  }
+  if (tag === '[object RegExp]') {
+    return (a as RegExp).source === (b as RegExp).source && (a as RegExp).flags === (b as RegExp).flags
+      && (a as RegExp).lastIndex === (b as RegExp).lastIndex && sameOwnProperties(a, b, seen)
+  }
+  if (tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]' || tag === '[object Symbol]' || tag === '[object BigInt]') {
+    return deepStrictEqualValue((a as { valueOf(): unknown }).valueOf(), (b as { valueOf(): unknown }).valueOf(), seen)
+      && sameOwnProperties(a, b, seen)
+  }
+  if (tag === '[object ArrayBuffer]') {
+    return bytesEqual(new Uint8Array(a as ArrayBuffer), new Uint8Array(b as ArrayBuffer))
+  }
+  if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) {
+    return bytesEqual(viewBytes(a), viewBytes(b)) && sameOwnProperties(a, b, seen)
+  }
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false
+    const listB = [...b]
+    const used = listB.map(() => false)
+    for (const item of a) {
+      let matched = false
+      for (let index = 0; index < listB.length; index += 1) {
+        if (used[index]) continue
+        if (deepStrictEqualValue(item, listB[index], seen)) { used[index] = true; matched = true; break }
+      }
+      if (!matched) return false
+    }
+    return sameOwnProperties(a, b, seen)
+  }
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false
+    const entriesB = [...b.entries()]
+    const used = entriesB.map(() => false)
+    for (const [keyA, valueA] of a) {
+      let matched = false
+      for (let index = 0; index < entriesB.length; index += 1) {
+        if (used[index]) continue
+        if (deepStrictEqualValue(keyA, entriesB[index][0], seen) && deepStrictEqualValue(valueA, entriesB[index][1], seen)) {
+          used[index] = true
+          matched = true
+          break
+        }
+      }
+      if (!matched) return false
+    }
+    return sameOwnProperties(a, b, seen)
+  }
+  if (tag === '[object Error]') {
+    const errorA = a as Error, errorB = b as Error
+    if (errorA.name !== errorB.name || errorA.message !== errorB.message) return false
+    return sameOwnProperties(a, b, seen)
+  }
+  if (Array.isArray(a) && Array.isArray(b)) return sameOwnProperties(a, b, seen)
+  return sameOwnProperties(a, b, seen)
+}
+
+/** 与 Node util.isDeepStrictEqual 语义一致：忽略对象键顺序、比较原型与值、处理循环引用 */
+function isDeepStrictEqualImpl(a: unknown, b: unknown): boolean {
+  try {
+    return deepStrictEqualValue(a, b, new WeakMap())
+  } catch {
+    return false
+  }
+}
+
 export const utilShim = {
   inspect,
   format: (formatString: string, ...args: unknown[]): string => {
@@ -200,9 +313,7 @@ export const utilShim = {
     Object.setPrototypeOf(constructor.prototype, superConstructor.prototype)
   },
   deprecate: (fn: unknown): unknown => fn,
-  isDeepStrictEqual: (a: unknown, b: unknown): boolean => {
-    try { return JSON.stringify(a) === JSON.stringify(b) } catch { return a === b }
-  },
+  isDeepStrictEqual: (a: unknown, b: unknown): boolean => isDeepStrictEqualImpl(a, b),
   types: {
     isDate: (value: unknown): boolean => value instanceof Date,
     isUint8Array: (value: unknown): boolean => value instanceof Uint8Array,

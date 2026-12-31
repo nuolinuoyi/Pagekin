@@ -2,7 +2,7 @@
 
 - 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
 - 测试日期：2026-12-31
-- 结论：**自动化冒烟 5 组 42 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+- 结论：**自动化冒烟 6 组 46 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**64,997,003 字节**，SHA-256 `240799e68f935aae66ca66e3f29c508bf4a223f573ac2afd0740619eb2060244` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**64,997,011 字节**，SHA-256 `439dd5683f71ad36b858859a415d19a1b69d5cabbef2feb22b8c01d7787e099a` |
 | APK 内容抽查 | `unzip -l app-debug.apk` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -39,6 +39,7 @@
 | `mobile/smoke/model-config.mjs` | 内置 mock OpenAI 兼容服务器：设置页 → 添加模型 → 保存配置 → `models.json` 写入并显示已连通 | 5 | **5/5 通过** |
 | `mobile/smoke/shell.mjs` | 目录选择面板、抽屉打开/收起、点击导航自动收起、返回键逐级关闭（picker → dialog → 抽屉 → 交还系统）、目录按钮位于左上角、添加模型表单 | 12 | **12/12 通过** |
 | `mobile/smoke/editor.mjs` | CodeMirror：中文输入、Ctrl+Z 撤销、重做、全选替换、约 2 万字长文本输入与保存（2 万字→17,008 字） | 6 | **6/6 通过** |
+| `mobile/smoke/patch-field.mjs` | 设定页「AI 微调」：mock SSE 模型返回 JSON → 弹层生成预览（字段级 diff）→ 采用修改写回设定字段 | 4 | **4/4 通过** |
 
 ### 3.1 关键观测（来自脚本输出）
 
@@ -48,7 +49,8 @@
 - 正文保存后页面显示「16 字 / 已保存」；页面 reload 后书架仍显示《雨夜列车》；重新打开后正文为「雨敲着车窗，车厢里只剩一盏昏黄的灯。」，字数 16。
 - 模型配置：`models.json`（全局数据 `generations/<uuid>/models.json`）写入 1 个模型，`modelName=mock-model`、`protocol=openai`、`baseUrl=http://127.0.0.1:<port>`，页面提示「本地联调模型」已连通。
 - 编辑器：撤销后内容为空，重做后恢复「第一句。」；全选替换为「雨夜列车缓缓进站。」；长文本 19009 字符输入用时约 1.5s，保存后显示「17,008 字 / 已保存」，`project.db` 长度 689,725。
-- 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
+- 设定页「AI 微调」：mock SSE 模型返回 `{"patchedText":"润色后：…"}`，弹层显示「改后」diff，无「没有保存，期间设定、蓝图或前文改过」报错；点「采用修改」后字段值更新为润色文本（修复 `isDeepStrictEqual` 后通过，见 §4 #10）。
+- 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs`、`patch-field.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
 
 ## 4. 测试过程中修复的缺陷（回归记录）
 
@@ -63,6 +65,7 @@
 | 7 | 原生桥 abort 后 Promise 悬挂 | `native-http.ts` 取消分支只删除映射，不结束流/Promise | 取消时以 `AbortError` 拒绝或终止流 |
 | 8 | 抽屉导航后仍遮住新页面 | 抽屉只在点击遮罩时关闭 | `installSpineAutoClose()`：点击 `.stage-spine .stage-row` 自动收起 |
 | 9 | 手机无 Ctrl+S 无法保存正文 | 原保存入口只有快捷键 | 新增触屏「保存」按钮（`#pk-save-btn`，派发 Ctrl+S 复用原保存逻辑） |
+| 10 | 设定页「AI 微调」「AI 生成小说配置」总是失败：`GENERATION_SOURCE_CHANGED`（界面文案「没有保存，期间设定、蓝图或前文改过。请重新生成。」） | `mobile/runtime/node-shims.ts` 的 `util.isDeepStrictEqual` 用 `JSON.stringify(a) === JSON.stringify(b)` 实现，**键顺序敏感**；`assertSourcesCurrent` 用 `isDeepStrictEqual(current, run.binding)` 比较重建与已存绑定（`sourceRefs`/`sourceManifest` 键顺序不同）→ 桌面端 Node 深比较通过，Android 端误报来源变化 | 重写为完整的深严格比较（忽略键顺序、比较原型/类型/尺寸，支持 Date、RegExp、Boxed、ArrayBuffer、TypedArray、Map、Set、Error、循环引用） |
 
 ## 5. 未执行的测试（如实说明）
 
@@ -72,7 +75,7 @@
 | 真实 LLM 请求（真实 API Key） | 无可用 Key与外部网络凭据；用 mock LLM 验证了配置链路与「已连通」判定，用 mock 原生桥验证了请求/SSE/错误/取消 |
 | 中文输入法组合输入（IME composition） | Playwright 键盘输入不经过真实 IME |
 | 原项目全量 vitest/browser 测试 | 本次未改动 `src/`、`electron/` 业务代码；`tsc` 通过；全量测试耗时长，未在本环境执行 |
-| 完整 AI 工作流（审稿/修稿/定稿/蓝图/知识库嵌入与检索） | 需要真实模型或更完整的 mock 数据；未端到端执行 |
+| 完整 AI 工作流（审稿/修稿/定稿/蓝图/知识库嵌入与检索） | 需要真实模型或更完整的 mock 数据；未端到端执行（仅用 mock 跑通设定页「AI 微调」生成预览） |
 | zip 导入、SAF 文件选择、代理、MCP | 尚未实现（见已知问题） |
 
 ## 6. 复现

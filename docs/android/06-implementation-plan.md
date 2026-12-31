@@ -56,6 +56,7 @@
 14. 底部“保存 / 下一步”按钮被系统手势导航区吃掉（点了触发返回）→ `adjustMarginsForEdgeToEdge: "auto"` + `.stage-shell` 底部内边距。
 15. 左下角悬浮 ☰ 遮住底部操作栏 → 移到左上角，顶栏预留左边距。
 16. 手机无 Ctrl+S、设定页无法自动保存 → 每 3 秒自动保存（编辑器派发 Ctrl+S，其它页面点“保存”按钮），切后台也会保存；IME 组合输入与弹窗打开时跳过。
+17. 「AI 微调」/「AI 生成小说配置」报「没有保存，期间设定、蓝图或前文改过」→ `util.isDeepStrictEqual` 原先用 `JSON.stringify` 比较（键顺序敏感），与 Node 语义不一致；重写为完整深严格比较（忽略键顺序）。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -65,7 +66,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**64,997,003 字节**，SHA-256 `240799e68f935aae66ca66e3f29c508bf4a223f573ac2afd0740619eb2060244`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**64,997,011 字节**，SHA-256 `439dd5683f71ad36b858859a415d19a1b69d5cabbef2feb22b8c01d7787e099a`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（22 张截图）+ `07-test-report.md` 中的断言结果。
 

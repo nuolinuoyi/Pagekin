@@ -87,6 +87,8 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 | `vite.android.config.ts` | Android 构建配置：别名、模块覆盖插件、产物输出 `dist-android/` |
 | `android/` | Capacitor Android 工程（Gradle 8.11.1、AGP 8.7.2、compileSdk 35、minSdk 23） |
 
+> 兼容性要点：`node:util` 的 `isDeepStrictEqual` 按 Node 语义实现（忽略对象键顺序、比较原型、支持 Date/RegExp/TypedArray/Map/Set/Error 与循环引用）。不能用 `JSON.stringify` 比较——主进程生成来源校验（`assertSourcesCurrent`）依赖键顺序无关的深比较，否则所有 AI 生成都会误报 `GENERATION_SOURCE_CHANGED`。
+
 ### 4.2 启动时序
 
 1. `mobile/main.tsx` 导入 `mobile.css`、`globals.ts`（安装 Node 全局对象）。
