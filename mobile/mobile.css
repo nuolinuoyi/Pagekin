@@ -1,0 +1,128 @@
+/* Android 端触屏、布局与安全区适配 */
+:root {
+  --pk-safe-top: env(safe-area-inset-top, 0px);
+  --pk-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --pk-keyboard-inset: 0px;
+}
+
+html.pagekin-android,
+html.pagekin-android body,
+html.pagekin-android #root {
+  height: 100%;
+  height: 100dvh;
+  overscroll-behavior: none;
+}
+
+html.pagekin-android { -webkit-tap-highlight-color: transparent; }
+
+html.pagekin-android .stage-shell {
+  height: 100dvh;
+  padding-top: var(--pk-safe-top);
+  box-sizing: border-box;
+}
+
+html.pagekin-android .stage-window-controls { display: none !important; }
+html.pagekin-android .stage-topbar { -webkit-app-region: no-drag; }
+
+html.pagekin-android .stage-topbar .stage-search-hint,
+html.pagekin-android .stage-topbar kbd { display: none !important; }
+
+/* ===== 窄屏：侧栏改为抽屉 ===== */
+@media (max-width: 900px) {
+  .stage-frame { position: relative; }
+
+  .stage-spine {
+    position: fixed;
+    top: calc(46px + var(--pk-safe-top));
+    left: 0;
+    bottom: 0;
+    width: min(86vw, 320px);
+    z-index: 80;
+    background: var(--paper, #f7f3e8);
+    box-shadow: var(--shadow-pop, 0 12px 40px rgba(0, 0, 0, .25));
+    transform: translateX(-105%);
+    transition: transform .22s ease;
+    overflow-y: auto;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  html.pk-spine-open .stage-spine { transform: translateX(0); }
+
+  .pk-spine-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 75;
+    background: rgba(0, 0, 0, .38);
+    display: none;
+  }
+  html.pk-spine-open .pk-spine-backdrop { display: block; }
+
+  #pk-menu-btn {
+    position: fixed;
+    left: 14px;
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    z-index: 60;
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    border: 1px solid var(--rule, rgba(0, 0, 0, .14));
+    background: var(--surface, #fff);
+    color: var(--ink, #1f2328);
+    font-size: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .2);
+  }
+
+  #pk-save-btn {
+    position: fixed;
+    right: 14px;
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    z-index: 60;
+    min-width: 72px;
+    height: 50px;
+    padding: 0 18px;
+    border-radius: 25px;
+    border: 1px solid var(--rule, rgba(0, 0, 0, .14));
+    background: var(--surface, #fff);
+    color: var(--ink, #1f2328);
+    font-size: 15px;
+    font-weight: 600;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .2);
+  }
+  #pk-save-btn.is-visible { display: inline-flex; }
+
+  .stage-panel { margin: 0 !important; border-radius: 0 !important; }
+  .stage-topbar { padding: 0 10px; gap: 8px; }
+  .stage-topbar .stage-crumbs { display: none; }
+  .stage-topbar .stage-search { flex: 1; min-width: 0; }
+  .stage-tabs { overflow-x: auto; scrollbar-width: none; }
+  .stage-tabs::-webkit-scrollbar { display: none; }
+
+  .stage-sheet-slot,
+  .stage-sheet-slot[data-wide] {
+    width: 100% !important;
+    max-width: 100vw;
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-sheet, 40);
+  }
+
+  .stage-spine .stage-row,
+  .stage-spine .stage-chapter { min-height: 46px; }
+
+  [role='dialog'] {
+    max-width: calc(100vw - 16px) !important;
+    max-height: 88dvh !important;
+  }
+
+  .pi-menu-item { min-height: 44px; }
+}
+
+/* ===== 编辑器与软键盘 ===== */
+html.pagekin-android .cm-editor { font-size: 16px; }
+html.pagekin-android .cm-content { padding-left: 16px !important; padding-right: 16px !important; }
+html.pagekin-android.pk-keyboard-open .stage-shell { height: calc(100dvh - var(--pk-keyboard-inset)); }

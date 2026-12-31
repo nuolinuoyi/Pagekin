@@ -1,0 +1,14 @@
+{
+  "appId": "com.pagekin.android",
+  "appName": "Pagekin",
+  "webDir": "dist-android",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true,
+    "webContentsDebuggingEnabled": true,
+    "backgroundColor": "#F7F3E8"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

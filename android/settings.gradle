@@ -1,0 +1,4 @@
+// Pagekin Android 工程入口：仅包含应用模块与 Capacitor 核心库
+include ':app'
+include ':capacitor-android'
+project(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')

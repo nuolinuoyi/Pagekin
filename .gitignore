@@ -60,3 +60,11 @@ tailwind.config.js.bak
 *.tsbuildinfo
 
 __screenshots__/
+
+# Android 端构建产物与本地环境
+dist-android/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/public/
+android/local.properties

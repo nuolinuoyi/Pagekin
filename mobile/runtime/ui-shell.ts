@@ -1,0 +1,142 @@
+// 移动端壳层交互：抽屉目录按钮、返回键处理、软键盘高度同步
+
+const mHtml = document.documentElement
+
+function ensureBackdrop(): HTMLElement {
+  let backdrop = document.getElementById('pk-spine-backdrop')
+  if (!backdrop) {
+    backdrop = document.createElement('div')
+    backdrop.id = 'pk-spine-backdrop'
+    backdrop.className = 'pk-spine-backdrop'
+    backdrop.addEventListener('click', () => closeSpine())
+    document.body.appendChild(backdrop)
+  }
+  return backdrop
+}
+
+function openSpine(): void {
+  ensureBackdrop()
+  mHtml.classList.add('pk-spine-open')
+}
+
+function closeSpine(): void {
+  mHtml.classList.remove('pk-spine-open')
+}
+
+function toggleSpine(): void {
+  if (mHtml.classList.contains('pk-spine-open')) closeSpine()
+  else openSpine()
+}
+
+function ensureMenuButton(): void {
+  if (document.getElementById('pk-menu-btn')) return
+  const button = document.createElement('button')
+  button.id = 'pk-menu-btn'
+  button.type = 'button'
+  button.setAttribute('aria-label', '目录')
+  button.textContent = '☰'
+  button.addEventListener('click', () => toggleSpine())
+  document.body.appendChild(button)
+  const sync = (): void => {
+    const hasSpine = !!document.querySelector('.stage-spine')
+    button.style.display = hasSpine ? 'flex' : 'none'
+  }
+  sync()
+  const observer = new MutationObserver(() => sync())
+  observer.observe(document.body, { childList: true, subtree: true })
+}
+
+/** 在编辑器可见时显示触屏保存按钮，派发 Ctrl+S 复用渲染层已有保存逻辑 */
+function ensureSaveButton(): void {
+  if (document.getElementById('pk-save-btn')) return
+  const button = document.createElement('button')
+  button.id = 'pk-save-btn'
+  button.type = 'button'
+  button.setAttribute('aria-label', '保存正文')
+  button.textContent = '保存'
+  button.addEventListener('click', event => {
+    event.preventDefault()
+    dispatchEditorSave()
+  })
+  document.body.appendChild(button)
+  let scheduled = false
+  const sync = (): void => {
+    const visible = !!document.querySelector('.stage-shell .cm-content')
+    button.classList.toggle('is-visible', visible)
+  }
+  sync()
+  new MutationObserver(() => {
+    if (scheduled) return
+    scheduled = true
+    requestAnimationFrame(() => {
+      scheduled = false
+      sync()
+    })
+  }).observe(document.body, { childList: true, subtree: true })
+}
+
+function dispatchEditorSave(): void {
+  const content = document.querySelector('.stage-shell .cm-content')
+  if (!content) return
+  const init = { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true, keyCode: 83, which: 83 }
+  content.dispatchEvent(new KeyboardEvent('keydown', init as unknown as KeyboardEventInit))
+}
+
+function closePickerIfOpen(): boolean {  const mask = document.querySelector('.pagekin-picker-mask') as HTMLElement | null
+  if (!mask) return false
+  const cancel = [...mask.querySelectorAll('button')].find(item => item.textContent === '取消') as HTMLButtonElement | undefined
+  if (cancel) cancel.click()
+  return true
+}
+
+function hasOpenOverlay(): boolean {
+  const dialog = document.querySelector('[role="dialog"][data-state="open"], [data-radix-popper-content-wrapper]')
+  return !!dialog
+}
+
+function installBackHandler(): void {
+  const globalWindow = window as unknown as { __pagekinHandleBack?: () => boolean }
+  globalWindow.__pagekinHandleBack = (): boolean => {
+    if (closePickerIfOpen()) return true
+    if (mHtml.classList.contains('pk-spine-open')) { closeSpine(); return true }
+    if (hasOpenOverlay()) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      return true
+    }
+    return false
+  }
+}
+
+/** 点击抽屉导航项后自动收起抽屉，避免遮挡新页面 */
+function installSpineAutoClose(): void {
+  document.addEventListener('click', event => {
+    if (!mHtml.classList.contains('pk-spine-open')) return
+    const target = event.target as Element | null
+    const row = target?.closest?.('.stage-spine .stage-row')
+    if (row) closeSpine()
+  }, true)
+}
+
+function installKeyboardSync(): void {
+  const viewport = window.visualViewport
+  if (!viewport) return
+  const sync = (): void => {
+    const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+    mHtml.style.setProperty('--pk-keyboard-inset', `${Math.round(inset)}px`)
+    mHtml.classList.toggle('pk-keyboard-open', inset > 120)
+  }
+  viewport.addEventListener('resize', sync)
+  viewport.addEventListener('scroll', sync)
+  sync()
+}
+
+/** 安装移动端壳层交互，在渲染层挂载后调用 */
+export function installUiShell(): void {
+  if (mHtml.dataset.pagekinShell === 'ready') return
+  mHtml.dataset.pagekinShell = 'ready'
+  ensureMenuButton()
+  ensureSaveButton()
+  installBackHandler()
+  installSpineAutoClose()
+  installKeyboardSync()
+}

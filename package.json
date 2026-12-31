@@ -76,7 +76,17 @@
     "tailwind-merge": "^3.5.0",
     "tailwindcss-animate": "^1.0.7",
     "yauzl": "^2.10.0",
-    "zustand": "^5.0.0"
+    "zustand": "^5.0.0",
+    "@capacitor/core": "7.6.11",
+    "@capacitor/filesystem": "7.1.9",
+    "@capacitor/keyboard": "7.0.6",
+    "@capacitor/app": "7.1.2",
+    "@capacitor/status-bar": "7.0.6",
+    "@capacitor/android": "7.6.11",
+    "sql.js": "1.17.0",
+    "fflate": "0.8.4",
+    "buffer": "6.0.3",
+    "@noble/hashes": "1.8.0"
   },
   "devDependencies": {
     "@chromatic-com/storybook": "^5.1.2",
@@ -112,7 +122,8 @@
     "vite": "^8.2.4",
     "vite-plugin-electron": "^0.29.1",
     "vite-plugin-electron-renderer": "^0.14.5",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "@capacitor/cli": "7.6.11"
   },
   "optionalDependencies": {
     "@lancedb/lancedb-darwin-arm64": "0.22.3",
