@@ -58,7 +58,17 @@
 
 > 环境备注：本沙箱 `pnpm run` 在锁文件未同步时会触发自动 `pnpm install`（把手工装入的依赖移到 `node_modules/.ignored`），因此 Android 构建/测试脚本请用 `npx` / `node` 直接调用（见构建说明）；依赖已恢复，后续未再使用 `pnpm run`。
 
-## 阶段 6：验收与交付（未开始）
+## 阶段 6：验收与交付（已产出，待真机复核）
 
-- 待补：最终版本说明、已知问题定稿、APK 产物路径与校验信息、构建说明复核。
-- 交付物索引见 [`00-README.md`](00-README.md)。
+已交付：
+
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,799 字节**，SHA-256 `687551ab8b85a17dff9918062b8b36e7ecf6d52f66b52fa60d7bf9ba4b9a088f`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
+- 测试证据：`docs/android/evidence/`（22 张截图）+ `07-test-report.md` 中的断言结果。
+
+待完成 / 需人工确认：
+
+- 真机安装与冒烟（解锁 A-1 等已知问题验证）。
+- 是否接受当前已知缺口（SAF 导入导出、代理、MCP、向量检索未验证、Key 明文）；如不接受，按 `08-known-issues.md` 的「后续方向」排期。
+- 合并前在有网络的环境更新 `pnpm-lock.yaml`（E-1）。
+- Release 签名与商店发布配置（当前只有 Debug 包）。

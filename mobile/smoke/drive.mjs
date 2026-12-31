@@ -3,6 +3,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist-android')
@@ -118,6 +119,10 @@ try {
       } catch (error) { return { error: String(error), list: null } }
     }, bookName)
     check('SQLite 数据库已落盘到虚拟文件系统', dbInfo.length > 1000, `project.db decoded length=${dbInfo.length ?? 'ERROR'} ${dbInfo.error ?? ''} ${JSON.stringify(dbInfo.list ?? [])}`)
+    const dbBase64 = await page.evaluate(name => window.__pagekinDebug.readBase64(`/storage/projects/${name}/.ai-novel/project.db`), bookName)
+    fs.writeFileSync('/tmp/pagekin-project.db', Buffer.from(dbBase64, 'base64'))
+    const sqliteReport = execFileSync('python3', ['-c', "import sqlite3;c=sqlite3.connect('/tmp/pagekin-project.db');print(c.execute('PRAGMA user_version').fetchone()[0]);print(c.execute('PRAGMA integrity_check').fetchone()[0]);print(len(c.execute(\"select name from sqlite_master where type in ('table','view')\").fetchall()))"]).toString().trim().split('\n')
+    check('project.db 是合法 SQLite（user_version=15, integrity ok）', sqliteReport[0] === '15' && sqliteReport[1] === 'ok' && Number(sqliteReport[2]) > 20, sqliteReport.join(' / '))
     await page.waitForTimeout(800)
     await page.evaluate(() => { window.__pagekinDebug.flush() })
   }

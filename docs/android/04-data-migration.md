@@ -50,8 +50,9 @@
 ### 3.2 已完成的迁移相关验证
 
 - 新建作品：原 `project:create` 全流程在 Android 运行时中执行成功（创建目录、`project.json`、`project.db`、执行 M00–M14 迁移、写入 `project_core`），说明数据库初始化与迁移链在 sql.js 上可工作。
-- 数据库文件：导出字节为合法 SQLite 文件（可用 `sqlite3` 打开验证，见 `05-test-report.md`）。
-- 知识库检索：见 `05-test-report.md` 的向量检索测试；跨端迁移时 LanceDB 目录不搬，靠 `knowledge-copies` 重建。
+- 数据库文件：把 VFS 中的 `project.db` 取出用 Python `sqlite3` 打开验证：`user_version = 15`、`PRAGMA integrity_check = ok`、表/视图 60 个（见 `07-test-report.md` 的 `drive.mjs`）。
+- 正文读写与持久化：写入正文 → 保存 → 页面重载 → 重新打开作品，正文与字数完整恢复（`07-test-report.md`）。
+- **未验证**：桌面文件 → Android 的实际导入（SAF/zip 尚未实现）、桌面旧库升级迁移在 Android 端执行、向量检索（纯 JS 向量存储未做端到端测试，见 `08-known-issues.md` D-3）。
 
 ## 4. 数据安全约定
 

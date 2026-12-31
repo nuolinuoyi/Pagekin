@@ -153,6 +153,12 @@ export function bootMobileMain(): Promise<void> {
       ;(window as unknown as { __pagekinDebug: unknown }).__pagekinDebug = {
         invoke: (channel: string, ...args: unknown[]): Promise<unknown> => invokeHandler(channel, args),
         readFile: (filePath: string): string => new TextDecoder().decode(vfsReadFile(filePath)),
+        readBase64: (filePath: string): string => {
+          const bytes = vfsReadFile(filePath)
+          let binary = ''
+          for (const byte of bytes) binary += String.fromCharCode(byte)
+          return btoa(binary)
+        },
         writeFile: (filePath: string, text: string): void => { vfsWriteFile(filePath, new TextEncoder().encode(text)) },
         list: (dir: string): unknown => vfsReaddir(dir),
         exists: (filePath: string): boolean => vfsExists(filePath),
