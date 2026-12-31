@@ -1,0 +1,87 @@
+# 测试报告（阶段 5）
+
+- 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
+- 测试日期：2026-12-31
+- 结论：**自动化冒烟 5 组 39 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+
+## 1. 测试环境
+
+| 项目 | 值 |
+| --- | --- |
+| 操作系统 | Ubuntu 22.04（沙箱） |
+| Node.js | v22.22.3 |
+| JDK | Temurin 21（`/opt/jdk21`） |
+| Android SDK | `/opt/android-sdk`（platforms;android-35、build-tools 35.0.0 与 34.0.0、platform-tools） |
+| Gradle / AGP | 8.11.1 / 8.7.2 |
+| 浏览器 | Playwright Chromium（`chromium-1248/chrome-linux64/chrome`），视口 390×844，`isMobile`、`hasTouch`，UA 模拟 Pixel 8 / Android 15 |
+| 真机 / 模拟器 | **无**（无 `/dev/kvm`，未安装 emulator 与 system-image） |
+
+## 2. 构建验证
+
+| 步骤 | 命令 | 结果 |
+| --- | --- | --- |
+| Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
+| 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,800 字节**，SHA-256 `bb821ddd4e3ed03768165af3d3c9c439417c2ca65c1e160620911597960bbfa5` |
+| APK 内容抽查 | `unzip -l app-debug.apk` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex` |
+| 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
+
+> 说明：本环境 `~/.gradle/init.gradle` 存在语法错误，使用 `GRADLE_USER_HOME=/opt/gradle-home` 规避；与仓库无关。`app-debug.apk` 未在真机安装验证。
+
+## 3. 自动化冒烟测试
+
+所有脚本都用 `mobile/smoke/*.mjs`，起本地静态服务器托管 `dist-android/`，在 Chromium 手机仿真里操作真实构建产物。截图证据：[`evidence/`](evidence/)。
+
+| 脚本 | 目的 | 断言数 | 结果 |
+| --- | --- | --- | --- |
+| `mobile/smoke/drive.mjs` | 启动 → 新建作品 → 正文 → 输入中文 → 触屏保存 → 数据库落盘 → 页面重载 → 书架仍在 → 重新打开 → 正文恢复 | 10 | **10/10 通过** |
+| `mobile/smoke/native-http.mjs` | 注入 mock `window.PagekinHttp`，验证 JS 侧协议：普通响应/头部、请求头与正文、SSE 多块、网络错误、abort（AbortError）、同源不经过桥 | 7 | **7/7 通过** |
+| `mobile/smoke/model-config.mjs` | 内置 mock OpenAI 兼容服务器：设置页 → 添加模型 → 保存配置 → `models.json` 写入并显示已连通 | 5 | **5/5 通过** |
+| `mobile/smoke/shell.mjs` | 目录选择面板、抽屉打开/收起、点击导航自动收起、返回键逐级关闭（picker → dialog → 抽屉 → 交还系统）、添加模型表单 | 11 | **11/11 通过** |
+| `mobile/smoke/editor.mjs` | CodeMirror：中文输入、Ctrl+Z 撤销、重做、全选替换、约 2 万字长文本输入与保存（2 万字→17,008 字） | 6 | **6/6 通过** |
+
+### 3.1 关键观测（来自脚本输出）
+
+- 启动：`window.__pagekinDebug.channels().length = 348`（与原主进程一致）。
+- 新建作品：`/storage/projects/雨夜列车/.ai-novel/` 下生成 `project.json`、`prompts/`、`project.db`；`project.db` 解码长度 674,433。
+- 正文保存后页面显示「16 字 / 已保存」；页面 reload 后书架仍显示《雨夜列车》；重新打开后正文为「雨敲着车窗，车厢里只剩一盏昏黄的灯。」，字数 16。
+- 模型配置：`models.json`（全局数据 `generations/<uuid>/models.json`）写入 1 个模型，`modelName=mock-model`、`protocol=openai`、`baseUrl=http://127.0.0.1:<port>`，页面提示「本地联调模型」已连通。
+- 编辑器：撤销后内容为空，重做后恢复「第一句。」；全选替换为「雨夜列车缓缓进站。」；长文本 19009 字符输入用时约 1.5s，保存后显示「17,008 字 / 已保存」，`project.db` 长度 689,725。
+- 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
+
+## 4. 测试过程中修复的缺陷（回归记录）
+
+| # | 现象 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 新建作品抛 `SECURE_FS_UNSUPPORTED_PLATFORM` | `process.platform` 为 `android`，安全文件系统拒绝 | 在 `globals.ts` 设为 `linux`，走上游既有 Linux 分支 |
+| 2 | 新建作品抛 `WORKER_THREADS_NOT_SUPPORTED_ON_ANDROID` | `worker_threads` 不可用 | 新增 `project-sqlite-host.ts` 进程内实现 |
+| 3 | `fs:list-dir` 报 `SECURE_FS_OPEN_FAILED` | `fs/promises` 命名空间缺 `opendir` | 在 `fs-promises.ts` 补导出（并在 `fs.ts` 实现 `DirHandleLike` 异步迭代） |
+| 4 | `transaction(...).immediate is not a function` | sql.js 兼容层缺 better-sqlite3 的事务方法属性 | 事务函数补 `immediate/exclusive/deferred` |
+| 5 | 重载后重新打开作品报 `views may not be indexed` | `:memory:` 数据库被写入 VFS，第二次「新建内存库」读回了上一次迁移后的库 | 内存数据库不持久化 |
+| 6 | 保存/写作统计报 `mDestroyed is not defined` | `WebContentsShim.send` 使用了未声明的变量 | 改为 `this.mDestroyed` |
+| 7 | 原生桥 abort 后 Promise 悬挂 | `native-http.ts` 取消分支只删除映射，不结束流/Promise | 取消时以 `AbortError` 拒绝或终止流 |
+| 8 | 抽屉导航后仍遮住新页面 | 抽屉只在点击遮罩时关闭 | `installSpineAutoClose()`：点击 `.stage-spine .stage-row` 自动收起 |
+| 9 | 手机无 Ctrl+S 无法保存正文 | 原保存入口只有快捷键 | 新增触屏「保存」按钮（`#pk-save-btn`，派发 Ctrl+S 复用原保存逻辑） |
+
+## 5. 未执行的测试（如实说明）
+
+| 项目 | 原因 |
+| --- | --- |
+| Android 真机 / 模拟器安装与运行 | 环境无设备、无 `/dev/kvm`，无法启动模拟器 |
+| 真实 LLM 请求（真实 API Key） | 无可用 Key与外部网络凭据；用 mock LLM 验证了配置链路与「已连通」判定，用 mock 原生桥验证了请求/SSE/错误/取消 |
+| 中文输入法组合输入（IME composition） | Playwright 键盘输入不经过真实 IME |
+| 原项目全量 vitest/browser 测试 | 本次未改动 `src/`、`electron/` 业务代码；`tsc` 通过；全量测试耗时长，未在本环境执行 |
+| 完整 AI 工作流（审稿/修稿/定稿/蓝图/知识库嵌入与检索） | 需要真实模型或更完整的 mock 数据；未端到端执行 |
+| zip 导入、SAF 文件选择、代理、MCP | 尚未实现（见已知问题） |
+
+## 6. 复现
+
+```bash
+cd /workspace/Pagekin
+npx vite build --config vite.android.config.ts
+node scripts/android-sync.mjs
+cd android && JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline
+cd .. && node mobile/smoke/drive.mjs          # 其余脚本同理
+```
+
+脚本参数：`CHROME_PATH` 指定本机 Chromium，`SHOT_DIR` 指定截图目录，`SMOKE_PORT` 改端口。

@@ -1,0 +1,66 @@
+# 已知问题与限制清单
+
+- 版本：对应 Pagekin 1.6.1 + Android 移植分支 `feature/pagekin-android`
+- 说明：只列真实存在的问题与限制，不把「未验证」写成「通过」
+
+## A. 环境与验证缺口（最高优先级）
+
+| 编号 | 问题 | 影响 | 当前状态 / 建议 |
+| --- | --- | --- | --- |
+| A-1 | **没有 Android 真机，也没有可运行的模拟器**（沙箱无 `/dev/kvm`，未安装 system-image / emulator） | 所有验证都是 390×844 Chromium 手机仿真 + 静态 APK 检查；**不能**声称真机已通过 | 需要在真实 Android 设备上安装 `android/app/build/outputs/apk/debug/app-debug.apk` 做一轮冒烟；重点核对 WebView 版本、IndexedDB 持久化、原生 HTTP 桥、软键盘行为 |
+| A-2 | 中文输入法（IME）的**组合输入/候选词**未验证 | 只验证了直接输入中文文本（Playwright 键盘输入）；真实 Gboard/Pinyin 的 composition 行为未测试 | 需要真机验证；CodeMirror 6 本身支持 IME，但 WebView 版本差异大 |
+| A-3 | 声音/震动/原生通知未验证 | 应用内 notification 走 shim 空实现 | 低优先级 |
+| A-4 | 旧版桌面测试（vitest / browser test）未在本环境全量运行 | 本次改动没有改 `src/`、`electron/` 业务代码；桌面 `tsc --noEmit` 通过 | 合并前建议在 CI 跑原测试 |
+
+## B. 功能缺口（Android 上尚未实现）
+
+| 编号 | 功能 | 现象 | 原因 | 后续方向 |
+| --- | --- | --- | --- | --- |
+| B-1 | 导入旧项目 / 导入小说（zip） | 走到的路径会失败 | `yauzl` 在 `mobile/runtime/yauzl.ts` 是桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`），且没有 SAF 文件选择 | 用 `fflate`（已加入依赖）重写 zip 读取，并在 `MainActivity` 增加 `ACTION_OPEN_DOCUMENT` 桥 |
+| B-2 | 桌面 → Android 数据迁移 | 无法把桌面 `project.db` / `.ai-novel` 导入到 VFS | 同上（没有文件导入），设计见 `04-data-migration.md` | 实现 SAF 打开目录 + 导入通道（解析 project.db + 相关文件） |
+| B-3 | 备份 / 导出 | 需要文件保存对话框与 zip 打包 | 未实现 SAF 保存与打包 | 同 B-1/B-2 |
+| B-4 | 网络代理设置 | 设置项可见，但原生 HTTP 桥不读取 HTTP 代理配置 | `HttpURLConnection` 默认走系统网络；没有连接项目代理配置 | 在 `NativeHttpBridge` 里按设置创建 `Proxy` 或使用 OkHttp；未实现 |
+| B-5 | MCP 服务 | 依赖 `child_process` 启动外部 MCP 进程 | 子进程 shim 不具备该能力 | Android 上需要内嵌 MCP 客户端或禁用；当前未实现 |
+| B-6 | 保存时机 | 桌面依赖 `Ctrl+S`；Android 增加了「保存」按钮，但**没有自动保存/离开时自动保存** | 原项目没有定时自动保存逻辑（`autoSaveInterval` 配置项未被使用） | 需要产品决策：切出编辑器或定时保存；当前只是与桌面同等能力 |
+| B-7 | 页面 window 控制（最小化/最大化/关闭） | 按钮被隐藏，通道是空操作 | 手机没有窗口概念 | 合理替代 |
+| B-8 | 更新器 | `update:*` 返回 idle，无检查更新能力 | Android 没有 electron-updater | 后续可接入应用商店或自建更新 |
+| B-9 | 桌面专属快捷键（Ctrl+K / Ctrl+F / Ctrl+Z 等） | 软键盘不可用；外接键盘可用 | 无键盘 | 部分页面有替代按钮；其余未做 |
+
+## C. 数据与安全
+
+| 编号 | 问题 | 影响 | 建议 |
+| --- | --- | --- | --- |
+| C-1 | `models.json` 中 API Key 明文（与原桌面一致） | 读取 WebView IndexedDB / 应用数据备份可拿到 Key | 短期依赖 Android 应用沙箱；中期改为 `safeStorage` 包装或 Keystore 加密 |
+| C-2 | `safeStorage` 为本地 shim（固定 key + SHA-256 计数器 XOR 流，前缀 `pk1:`） | 只防明文读取，不是真加密；桌面端 `pk1:` 数据无法在 Android 解开，反之亦然 | 若要让桌面与 Android 互通需同一系统密钥；Android 上建议接 `AndroidKeyStore`（AES-GCM） |
+| C-3 | `window.__pagekinDebug`（invoke/readFile/writeFile/list/flush/channels）在构建产物中保留 | 任何能执行 JS 的上下文（仅 WebView 内部）可读写 VFS | 若担心调试面可加开关（如 `PK_DEBUG=1` 或仅 debug 构建） |
+| C-4 | VFS 持久化依赖 IndexedDB | 应用数据被清除 / WebView 数据清空会丢；**没有显式备份/恢复** | 与 B-2/B-3 一起补导出备份 |
+
+## D. 向量检索（LanceDB 替代）
+
+| 编号 | 问题 | 影响 | 建议 |
+| --- | --- | --- | --- |
+| D-1 | 用 `.ai-novel/mobile-vectors.json` 替代 LanceDB（JSON 文件 + 暴力检索） | 大数据量下检索慢、整份 JSON 全量读写 | 小规模项目可用；后续可按需换 WASM 向量索引 |
+| D-2 | `optimize` 为空操作；`checkout/restore` 只保留版本号 | 版本回退语义弱化 | 按需补足 |
+| D-3 | **向量检索没有端到端验证** | 只有 `vite build` 通过 + 子代理自测（其自测结果未在本环境重放） | 需要设置 embedding 模型（可用 mock）后，在浏览器环境走一遍「建知识库 → 嵌入 → 搜索」 |
+| D-4 | 迁移后的老库 lancedb 目录在 Android 会被忽略 | 历史向量需重建 | 导入时触发重建（与 B-2 一起做） |
+
+## E. 构建与工程
+
+| 编号 | 问题 | 影响 | 建议 |
+| --- | --- | --- | --- |
+| E-1 | `pnpm-lock.yaml` 未更新（依赖是手工从镜像下载 tarball 装入 `node_modules` 并手工写 `package.json`） | `pnpm install --frozen-lockfile` 在干净环境会失败；CI 复现需重新生成锁文件 | 在能访问 npm registry 的环境执行一次 `pnpm install` 并提交锁文件 |
+| E-2 | `vite.android.config.ts` / `mobile/` 不在根 `tsconfig.json` 的 `include` 中 | 新增代码没有类型检查保护 | 可新增 `tsconfig.mobile.json` 并接入检查 |
+| E-3 | APK 约 65 MB（其中 92 MB 的世界字体打进 assets，压缩后约 55 MB） | 首次安装包体偏大 | 可对中文字体做子集化（`pyftsubset`）或首次启动下载；需确认授权与字体一致性 |
+| E-4 | `dist-android`、`android/app/build`、`android/app/src/main/assets/public` 是构建产物（已在 `.gitignore` 忽略） | 仓库不包含 APK | 发布时用 CI 产物或 `docs/android/` 中的构建说明自行构建 |
+| E-5 | `npx tsc --noEmit` 需要 `NODE_OPTIONS=--max-old-space-size=5120`（8GB 沙箱默认堆会 OOM） | 本环境已通过（exit 0），CI 需给足内存 | 见构建说明 |
+| E-6 | 图标/启动图由 `build/icon.png` 生成 | 未做各厂商自适应图标细调 | 可接受 |
+| E-7 | `gradle` 构建需要 JDK 21 与 AGP 8.7.2；本环境原 JDK 20 会在 `compileSdk` 时失败 | 已改用 `/opt/jdk21` + `GRADLE_USER_HOME=/opt/gradle-home` 规避根目录 `~/.gradle/init.gradle` 语法错误 | 见构建说明 |
+
+## F. UI/UX 细节
+
+| 编号 | 问题 | 影响 | 建议 |
+| --- | --- | --- | --- |
+| F-1 | 编辑器提示仍显示「可以直接改正文，Ctrl S 保存」 | 手机用户看到 Ctrl S 提示 | 文案可按平台改（如 Android 显示「点右侧保存」）；当前以触屏按钮兜底 |
+| F-2 | 宽屏（>900px，如平板横屏）仍走桌面布局 | 平板体验未专门适配 | 可在后续加平板断点 |
+| F-3 | 长文本（2 万字）可编辑保存，但滚动/输入延迟未测真机 | 手机性能差异大 | 真机停留测试 |
+| F-4 | 部分 Radix popper / toast 的触屏命中区域未逐一核对 | 可能有小按钮难按 | 真机走查 |

@@ -1,0 +1,64 @@
+# 实施计划与阶段进展
+
+- 工作分支：`feature/pagekin-android`（仅此分支有改动；`master` 未修改、未合并）
+- 基线：`a9519dd`（Pagekin 1.6.1）
+- 更新状态：阶段 5（测试与修复）进行中
+
+## 阶段 1：源码审计（完成）
+
+| 项目 | 产出 |
+| --- | --- |
+| Electron 主进程审计 | [`_raw/electron-audit.md`](_raw/electron-audit.md)（248 行） |
+| 渲染层审计 | [`_raw/renderer-audit.md`](_raw/renderer-audit.md)（294 行） |
+| 数据层与 AI 接入审计 | [`_raw/data-ai-audit.md`](_raw/data-ai-audit.md)（422 行） |
+| 汇总 | [`01-audit-report.md`](01-audit-report.md) |
+
+## 阶段 2：安卓架构设计（完成）
+
+| 交付物 | 位置 |
+| --- | --- |
+| 架构文档 | [`03-architecture.md`](03-architecture.md) |
+| 技术选型对比 | [`02-tech-selection.md`](02-tech-selection.md) |
+| 功能映射表（持续更新） | [`05-feature-map.md`](05-feature-map.md) |
+| 数据迁移设计 | [`04-data-migration.md`](04-data-migration.md) |
+
+## 阶段 3：基础工程与 UI/UX 改造（基本完成）
+
+- 新建 `mobile/`（Electron 替代运行时：VFS、fs、sql.js、electron shim、node 内置模块 shim、boot、原生 HTTP 客户端、目录选择器、移动壳层）。
+- 新建 `android/`（Capacitor 7 工程、Manifest、MainActivity、NativeHttpBridge、图标与启动图）。
+- 新建 `vite.android.config.ts`（独立构建配置：`root: mobile`、`outDir: dist-android`、按裸模块名外置并 alias 到 runtime shim）。
+- `mobile/mobile.css`：安全区、抽屉、`.stage-sheet-slot` 全宽、对话框 max-width、CodeMirror 字号、软键盘同步。
+- 已实现移动壳层交互：左下角目录按钮、抽屉点击导航后自动收起、返回键逐级关闭、`#pk-save-btn` 触屏保存。
+
+## 阶段 4：业务功能迁移（进行中）
+
+- 已跑通：书房 → 新建作品（底部目录面板）→ 设定页 → 正文 → CodeMirror 编辑（中文输入）→ 触屏保存 → 刷新重载（VFS/IndexedDB 持久化）→ 重新打开作品恢复正文。
+- 已跑通：设置 → AI 模型 → 添加模型表单（协议、Base URL、API Key、模型名）→ 保存到 `models.json`。
+- 未完成：SAF 导入/导出、zip（yauzl）、代理、MCP、完整审稿/蓝图/知识库/向量检索端到端验证（详见功能映射表与已知问题）。
+
+## 阶段 5：测试与修复（进行中）
+
+已修复的阻断缺陷（按发现顺序）：
+
+1. `fs.openSync` 标志判断错误导致 `EEXIST journal.json.<uuid>.tmp` → 重写标志解析。
+2. `path.win32.join` 未定义 → 补 `posix`/`win32` 自引用。
+3. `fs.realpathSync.native` 缺失 → 用 `Object.assign` 挂 `native`。
+4. `SECURE_FS_UNSUPPORTED_PLATFORM` → 将 `process.platform` 设为 `linux`，走上游既有 Linux 分支。
+5. `WORKER_THREADS_NOT_SUPPORTED_ON_ANDROID` → 新增 `project-sqlite-host.ts` 进程内执行。
+6. 目录选择面板被底层对话框的 pointerdown 关掉 → 捕获阶段 `stopPropagation` + z-index 修正。
+7. 抽屉导航后不自动收起挡住内容 → `installSpineAutoClose()`。
+8. `WebContentsShim.send` 误用裸 `mDestroyed` → 改为 `this.mDestroyed`。
+9. `better-sqlite3` 的 `transaction().immediate` 缺失 → 事务函数补 `immediate/exclusive/deferred`。
+10. `fs/promises` 命名空间缺 `opendir` → 导致 `listLinuxDirectory` 抛错（被兜底成 `SECURE_FS_OPEN_FAILED`）→ 补导出。
+11. `fsp.opendir` 返回的条目不可用于 `for await` 的场景 → 已确认 `DirHandleLike` 可异步迭代。
+12. `:memory:` 数据库被写入 VFS 并在下一次打开时复用 → 内存库不再持久化。
+13. 原生桥 abort 时 Promise 悬挂 → 补 `AbortError` 拒绝/流错误。
+
+未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
+
+> 环境备注：本沙箱 `pnpm run` 在锁文件未同步时会触发自动 `pnpm install`（把手工装入的依赖移到 `node_modules/.ignored`），因此 Android 构建/测试脚本请用 `npx` / `node` 直接调用（见构建说明）；依赖已恢复，后续未再使用 `pnpm run`。
+
+## 阶段 6：验收与交付（未开始）
+
+- 待补：最终版本说明、已知问题定稿、APK 产物路径与校验信息、构建说明复核。
+- 交付物索引见 [`00-README.md`](00-README.md)。
