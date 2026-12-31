@@ -140,6 +140,64 @@ try {
   const appliedValue = await row.locator('textarea').first().inputValue()
   check('采用修改把润色结果写回设定字段', appliedValue.includes('润色后') || appliedValue.includes('粉发少女'), appliedValue.slice(0, 80))
   await shot('p03-applied')
+
+  // 底部抽屉场景：把「世界观」滚到屏幕中部再打开「AI 微调」，确认按钮仍完整可见、可点
+  const worldRow = page.locator('.stage-setup-row', { hasText: '世界观' }).first()
+  await worldRow.locator('textarea').first().fill('现代都市里藏着会说话的猫，夜晚街角有小卖部。')
+  await page.waitForTimeout(800)
+  const worldTrigger = worldRow.getByRole('button', { name: /AI 微调「世界观」/ }).first()
+  await worldTrigger.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await page.waitForTimeout(500)
+  await worldTrigger.click({ timeout: 8000 })
+  await page.waitForTimeout(600)
+  const sheet = page.locator('.pi-popover').filter({ hasText: '世界观' }).first()
+  const sheetBox = await sheet.boundingBox()
+  check(
+    '气泡在手机上以底部抽屉贴边显示且不出屏',
+    Boolean(sheetBox) && sheetBox.x <= 12 && sheetBox.x + sheetBox.width >= 374 && sheetBox.y + sheetBox.height <= 844 && sheetBox.y > 100,
+    JSON.stringify(sheetBox && { x: Math.round(sheetBox.x), y: Math.round(sheetBox.y), w: Math.round(sheetBox.width), h: Math.round(sheetBox.height) }),
+  )
+  await shot('p04-sheet')
+
+  // 返回键先关闭气泡而不是退出应用
+  const backClosed = await page.evaluate(() => window.__pagekinHandleBack?.())
+  await page.waitForTimeout(400)
+  check('返回键优先关闭底部抽屉', backClosed === true && (await page.locator('.pi-popover').count()) === 0)
+
+  await worldTrigger.click({ timeout: 8000 })
+  await page.waitForTimeout(600)
+  const sheet2 = page.locator('.pi-popover').filter({ hasText: '世界观' }).first()
+  await sheet2.locator('textarea').first().fill('想一下合适的世界观 要贴合主题哦')
+  await sheet2.getByRole('button', { name: '生成预览' }).click({ timeout: 8000 })
+  let worldPreview = false
+  for (let index = 0; index < 60; index += 1) {
+    const current = (await sheet2.innerText().catch(() => '')) || ''
+    if (current.includes('采用修改')) { worldPreview = true; break }
+    await page.waitForTimeout(300)
+  }
+  check('世界观生成预览成功', worldPreview)
+  const accept = sheet2.getByRole('button', { name: '采用修改' })
+  const acceptBox = await accept.boundingBox()
+  let hitTarget = ''
+  if (acceptBox) {
+    const cx = acceptBox.x + acceptBox.width / 2
+    const cy = acceptBox.y + acceptBox.height / 2
+    hitTarget = await page.evaluate(({ x, y }) => {
+      const element = document.elementFromPoint(x, y)
+      return element?.closest('button')?.textContent ?? ''
+    }, { x: cx, y: cy })
+  }
+  check(
+    '「采用修改」按钮完整落在视口内且未被遮挡',
+    Boolean(acceptBox) && acceptBox.y >= 0 && acceptBox.y + acceptBox.height <= 840 && hitTarget.includes('采用修改'),
+    `${JSON.stringify(acceptBox && { y: Math.round(acceptBox.y), h: Math.round(acceptBox.height) })} hit=${hitTarget.trim()}`,
+  )
+  await shot('p05-sheet-preview')
+  if (acceptBox) await page.touchscreen.tap(acceptBox.x + acceptBox.width / 2, acceptBox.y + acceptBox.height / 2)
+  await page.waitForTimeout(1000)
+  const worldApplied = await worldRow.locator('textarea').first().inputValue()
+  check('点击抽屉内「采用修改」可写回世界观', worldApplied.includes('润色后') || worldApplied.includes('粉发少女'), worldApplied.slice(0, 60))
+  await shot('p06-world-applied')
 } catch (error) {
   check('流程执行未中断', false, error.message.split('\n')[0])
   await shot('p99-error')

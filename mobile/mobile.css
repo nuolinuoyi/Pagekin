@@ -130,3 +130,133 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
 html.pagekin-android .cm-editor { font-size: 16px; }
 html.pagekin-android .cm-content { padding-left: 16px !important; padding-right: 16px !important; }
 html.pagekin-android.pk-keyboard-open .stage-shell { height: calc(100dvh - var(--pk-keyboard-inset)); }
+
+/* ===== 视口变量：固定浮层跟随真实可见区域（键盘弹出时不留死区） ===== */
+html.pagekin-android {
+  --pk-vv-height: 100dvh;
+  --pk-vv-top: 0px;
+  --pk-vv-center: 50%;
+}
+
+@keyframes pk-fade-in { from { opacity: 0; } }
+@keyframes pk-sheet-rise { from { opacity: 0; transform: translateY(16px); } }
+
+@media (max-width: 900px) {
+  /* 气泡打开时的暗色遮罩，点击遮罩等同于点击外部自动关闭；遮住保存/目录浮动按钮 */
+  html.pagekin-android.pk-popover-open body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    background: rgba(0, 0, 0, .34);
+    animation: pk-fade-in .18s ease;
+  }
+
+  /* 表单类气泡在手机上改为底部抽屉：贴边、不超出可见区、内容内部滚动 */
+  html.pagekin-android .paper-ink .pi-popover {
+    position: fixed;
+    z-index: 71;
+    top: auto !important;
+    bottom: calc(var(--pk-safe-bottom) + 8px + var(--pk-keyboard-inset, 0px)) !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: min(calc(var(--pk-vv-height) - 16px), 76dvh) !important;
+    padding: 16px 16px 10px;
+    border-radius: 18px;
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, .28);
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    animation: pk-sheet-rise .2s ease;
+  }
+
+  /* 抽屉内操作栏吸底：内容再长「确认 / 采用修改 / 取消」也始终可见可点 */
+  html.pagekin-android .paper-ink .pi-popover .stage-field-patch-actions {
+    position: sticky;
+    bottom: -10px;
+    z-index: 2;
+    margin: 0 -16px -10px;
+    padding: 10px 16px;
+    background: var(--layer);
+    border-top: 1px solid var(--rule);
+    border-radius: 0 0 18px 18px;
+  }
+
+  html.pagekin-android .paper-ink .pi-popover .stage-field-patch-actions .pi-btn,
+  html.pagekin-android .paper-ink .pi-popover .stage-ch-options .pi-check-row > .pi-check {
+    min-height: 44px;
+  }
+
+  /* 小号文字按钮略微加高，便于手指点按 */
+  html.pagekin-android .paper-ink .pi-btn--sm:not(.pi-btn--icon) {
+    min-height: 34px;
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  html.pagekin-android .paper-ink .pi-btn--icon.pi-btn--sm { width: 34px; height: 34px; }
+
+  /* 菜单、气泡宽度不超出屏幕，菜单项便于点按 */
+  html.pagekin-android .paper-ink .pi-menu {
+    max-width: calc(100vw - 16px) !important;
+    overscroll-behavior: contain;
+  }
+  html.pagekin-android .paper-ink .pi-menu .pi-menu-item { min-height: 44px; height: auto; }
+
+  /* 对话框：按真实可见区域居中，标题与按钮区不被挤压，内容区滚动 */
+  html.pagekin-android .paper-ink .pi-dialog {
+    top: var(--pk-vv-center) !important;
+    width: calc(100vw - 20px) !important;
+    max-width: calc(100vw - 20px) !important;
+    max-height: calc(var(--pk-vv-height) - 24px) !important;
+    border-radius: 16px;
+  }
+  html.pagekin-android .paper-ink .pi-dialog-head { padding: 16px 52px 8px 16px; }
+  html.pagekin-android .paper-ink .pi-dialog-body { padding: 4px 16px 16px; -webkit-overflow-scrolling: touch; }
+  html.pagekin-android .paper-ink .pi-dialog-foot {
+    flex-wrap: wrap;
+    padding: 10px 16px calc(10px + var(--pk-safe-bottom));
+  }
+  html.pagekin-android .paper-ink .pi-dialog-foot .pi-btn { min-height: 44px; }
+
+  /* 侧栏面板铺满内容区，底部操作条不被遮挡 */
+  html.pagekin-android .stage-sheet-slot > .pi-sheet {
+    width: 100% !important;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+  }
+  html.pagekin-android .stage-sheet-slot .pi-sheet-tab { padding: 12px 0; }
+  html.pagekin-android .stage-sheet-slot .pi-sheet-body { -webkit-overflow-scrolling: touch; }
+  html.pagekin-android .stage-sheet-slot .pi-sheet-foot { flex-wrap: wrap; padding: 10px 16px; }
+  html.pagekin-android .stage-sheet-slot .pi-sheet-foot .pi-btn { min-height: 44px; }
+
+  /* 提示条：贴近底部安全区，编辑器页避开保存按钮 */
+  html.pagekin-android .paper-ink .pi-toast-stack {
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + var(--pk-safe-bottom) + var(--pk-keyboard-inset, 0px));
+    max-height: calc(var(--pk-vv-height) - 24px);
+    align-items: stretch;
+  }
+  html.pagekin-android.pk-has-editor .paper-ink .pi-toast-stack {
+    bottom: calc(76px + var(--pk-safe-bottom) + var(--pk-keyboard-inset, 0px));
+  }
+  /* 底部抽屉打开时提示条移到顶部，避免盖住确认按钮 */
+  html.pagekin-android.pk-popover-open .paper-ink .pi-toast-stack {
+    top: calc(var(--pk-safe-top) + 8px);
+    bottom: auto;
+  }
+  html.pagekin-android .paper-ink .pi-toast { width: auto; max-width: none; }
+
+  /* 命令面板贴顶显示并适配可见高度 */
+  html.pagekin-android .stage-palette {
+    top: calc(var(--pk-vv-top) + 8px);
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(var(--pk-vv-height) - 16px);
+    border-radius: 16px;
+  }
+  html.pagekin-android .stage-palette-option { min-height: 44px; height: auto; }
+}

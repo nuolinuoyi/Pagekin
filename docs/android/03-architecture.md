@@ -162,6 +162,8 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 | 底部按钮压到系统手势区 | `capacitor.config.json` 设 `android.adjustMarginsForEdgeToEdge: "auto"`，Android 15 强制 edge-to-edge 时由 Capacitor 按系统栏 Insets 给 WebView 加外边距；`.stage-shell` 另加 `padding-bottom: var(--pk-safe-bottom)` 兜底（Android WebView 的 `env(safe-area-inset-*)` 通常为 0，不能只靠 CSS） |
 | 手机无 `Ctrl+S`、内容容易丢 | `ui-shell.ts` 每 3 秒检查 `.stage-saved[data-dirty]` 等“未保存”标记：编辑器派发 Ctrl+S，其它页面点“保存”按钮；IME 组合输入、打开对话框时跳过；切后台（`visibilitychange`）再试一次 |
 | 左下角悬浮 ☰ 会压住底部操作栏 | ☰ 移到左上角（`top: calc(var(--pk-safe-top) + 4px); left: 8px`），`html.pk-has-spine .stage-topbar` 预留 52px 左边距，避免盖住作品名 |
+| 气泡/弹层高度超出剩余空间，确认按钮滚到折叠线以下点不到 | ≤900px 时 `.pi-popover`（AI 微调、写作、审稿选项等）统一改为底部抽屉：贴底、左右各留 8px、最大高度 `min(var(--pk-vv-height) - 16px, 76dvh)`、内容区滚动；`.stage-field-patch-actions` 用 `position: sticky` 吸底，确认按钮始终可见；`useAnchoredLayer` 窄屏改用 `visualViewport`（跳过抽屉定位、键盘/旋转不误关）；`ui-shell.ts` 同步 `--pk-vv-height/top/center` 与 `--pk-keyboard-inset`，抽屉/对话框/提示条都能避开键盘；打开时加暗色遮罩（`html.pk-popover-open body::before`），返回键/点击遮罩/Esc 均可关闭 |
+| 对话框、侧栏面板、命令面板在小屏被裁切或按钮出屏 | `.pi-dialog` 按 `--pk-vv-height` 居中并限高，标题与按钮区不滚动、正文区内部滚动；`.stage-sheet-slot > .pi-sheet` 铺满内容区，底部操作条 `flex-wrap` + 44px 触控高度；`.stage-palette` 贴顶限高；`.pi-toast-stack` 全宽贴底（有保存按钮时上移，抽屉打开时移到顶部）；小号 `.pi-btn--sm` 高度提到 34px |
 
 ## 6. 离线与缓存
 

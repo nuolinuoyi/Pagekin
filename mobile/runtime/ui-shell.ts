@@ -64,6 +64,7 @@ function ensureSaveButton(): void {
   const sync = (): void => {
     const visible = !!document.querySelector('.stage-shell .cm-content')
     button.classList.toggle('is-visible', visible)
+    mHtml.classList.toggle('pk-has-editor', visible)
   }
   sync()
   new MutationObserver(() => {
@@ -101,8 +102,18 @@ function closePickerIfOpen(): boolean {
 }
 
 function hasOpenOverlay(): boolean {
-  const dialog = document.querySelector('[role="dialog"][data-state="open"], [data-radix-popper-content-wrapper]')
-  return !!dialog
+  if (document.querySelector('[data-radix-popper-content-wrapper]')) return true
+  return document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
+}
+
+/** 向浮层派发 Esc：焦点在浮层内发给焦点节点，否则发给最顶层的浮层节点 */
+function dismissTopOverlay(): void {
+  const overlays = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')]
+  const active = document.activeElement
+  const inside = active instanceof Element ? active.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') : null
+  const target = inside ?? overlays[overlays.length - 1] ?? document
+  const init = { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, keyCode: 27, which: 27 }
+  target.dispatchEvent(new KeyboardEvent('keydown', init as unknown as KeyboardEventInit))
 }
 
 function installBackHandler(): void {
@@ -111,7 +122,7 @@ function installBackHandler(): void {
     if (closePickerIfOpen()) return true
     if (mHtml.classList.contains('pk-spine-open')) { closeSpine(); return true }
     if (hasOpenOverlay()) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      dismissTopOverlay()
       return true
     }
     return false
@@ -177,16 +188,37 @@ function installAutoSave(): void {
   window.addEventListener('pagehide', attemptAutoSave)
 }
 
+/** 手机上 .pi-popover 以底部抽屉呈现，出现时给页面加暗色遮罩状态 */
+function installPopoverSheetState(): void {
+  let scheduled = false
+  const sync = (): void => {
+    mHtml.classList.toggle('pk-popover-open', !!document.querySelector('.pi-popover'))
+  }
+  sync()
+  new MutationObserver(() => {
+    if (scheduled) return
+    scheduled = true
+    requestAnimationFrame(() => {
+      scheduled = false
+      sync()
+    })
+  }).observe(document.body, { childList: true, subtree: true })
+}
+
 function installKeyboardSync(): void {
   const viewport = window.visualViewport
   if (!viewport) return
   const sync = (): void => {
     const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
     mHtml.style.setProperty('--pk-keyboard-inset', `${Math.round(inset)}px`)
+    mHtml.style.setProperty('--pk-vv-height', `${Math.round(viewport.height)}px`)
+    mHtml.style.setProperty('--pk-vv-top', `${Math.round(viewport.offsetTop)}px`)
+    mHtml.style.setProperty('--pk-vv-center', `${Math.round(viewport.offsetTop + viewport.height / 2)}px`)
     mHtml.classList.toggle('pk-keyboard-open', inset > 120)
   }
   viewport.addEventListener('resize', sync)
   viewport.addEventListener('scroll', sync)
+  window.addEventListener('orientationchange', sync)
   sync()
 }
 
@@ -200,4 +232,5 @@ export function installUiShell(): void {
   installSpineAutoClose()
   installAutoSave()
   installKeyboardSync()
+  installPopoverSheetState()
 }

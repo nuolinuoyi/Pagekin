@@ -4,6 +4,23 @@ import { createPortal } from 'react-dom'
 const GAP = 6
 const MARGIN = 8
 const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]'
+/** 窄屏下 .pi-popover 由 mobile.css 改为底部抽屉，不再做锚点定位 */
+const PHONE_QUERY = '(max-width: 900px)'
+
+const isPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(PHONE_QUERY).matches
+
+/** 窄屏用 visualViewport 尺寸，键盘弹出时仍能算出可见区域 */
+function viewportMetrics(): { width: number; height: number; top: number; phone: boolean } {
+  const root = document.documentElement
+  const phone = isPhone()
+  const viewport = phone ? window.visualViewport : null
+  return {
+    width: viewport ? viewport.width : root.clientWidth,
+    height: viewport ? viewport.height : root.clientHeight,
+    top: viewport ? viewport.offsetTop : 0,
+    phone,
+  }
+}
 
 const tabbablesIn = (layer: HTMLElement) =>
   [...layer.querySelectorAll<HTMLElement>(TABBABLE)].filter((element) => element.tabIndex >= 0 && element.checkVisibility({ visibilityProperty: true }))
@@ -39,14 +56,21 @@ export function useAnchoredLayer(align: 'start' | 'end'): {
     if (!open || !layer || !trigger) return
     const rect = trigger.getBoundingClientRect()
     placedAt.current = anchorRef.current?.getBoundingClientRect() ?? null
-    const { clientWidth, clientHeight } = document.documentElement
-    const below = clientHeight - rect.bottom - GAP - MARGIN
-    const above = rect.top - GAP - MARGIN
+    const { width: clientWidth, height: clientHeight, top: viewportTop, phone } = viewportMetrics()
+    if (phone && layer.classList.contains('pi-popover')) {
+      for (const property of ['max-height', 'top', 'bottom', 'left', 'right']) layer.style.removeProperty(property)
+      layer.removeAttribute('data-upward')
+      return
+    }
+    const triggerTop = rect.top - viewportTop
+    const triggerBottom = rect.bottom - viewportTop
+    const below = clientHeight - triggerBottom - GAP - MARGIN
+    const above = triggerTop - GAP - MARGIN
     const upward = layer.offsetHeight > below && above > below
-    layer.style.maxHeight = `${upward ? above : below}px`
+    layer.style.maxHeight = `${Math.max(0, upward ? above : below)}px`
     layer.toggleAttribute('data-upward', upward)
-    if (upward) layer.style.bottom = `${clientHeight - rect.top + GAP}px`
-    else layer.style.top = `${rect.bottom + GAP}px`
+    if (upward) layer.style.bottom = `${clientHeight - triggerTop + GAP}px`
+    else layer.style.top = `${triggerBottom + GAP}px`
     const widest = clientWidth - layer.offsetWidth - MARGIN
     if (align === 'end') layer.style.right = `${Math.min(Math.max(MARGIN, clientWidth - rect.right), widest)}px`
     else layer.style.left = `${Math.min(Math.max(MARGIN, rect.left), widest)}px`
@@ -68,7 +92,10 @@ export function useAnchoredLayer(align: 'start' | 'end'): {
       const now = anchor.getBoundingClientRect()
       if (now.top !== placedAt.current?.top || now.left !== placedAt.current?.left) close(false)
     }
-    const onResize = () => close(false)
+    const onResize = () => {
+      if (isPhone() && layer.classList.contains('pi-popover')) return
+      close(false)
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation()
