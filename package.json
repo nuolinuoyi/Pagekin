@@ -12,6 +12,10 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
+    "android:build": "vite build --config vite.android.config.ts",
+    "android:sync": "node scripts/android-sync.mjs",
+    "android:apk": "pnpm run android:build && pnpm run android:sync && node scripts/android-gradle.mjs assembleDebug",
+    "test:android": "node mobile/smoke/drive.mjs && node mobile/smoke/native-http.mjs && node mobile/smoke/model-config.mjs && node mobile/smoke/shell.mjs && node mobile/smoke/editor.mjs",
     "dev": "node scripts/build-windows-safe-file-system.mjs && vite",
     "clean:build": "node scripts/clean-build-output.mjs",
     "typecheck": "tsc --noEmit",

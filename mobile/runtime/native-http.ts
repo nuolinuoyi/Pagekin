@@ -162,6 +162,9 @@ function nativeFetch(native: NativeHttpApi, url: string, init: RequestInit | und
     init?.signal?.addEventListener('abort', () => {
       try { native.abort(id) } catch { /* 连接已结束 */ }
       mPending.delete(id)
+      const error = new DOMException('The operation was aborted.', 'AbortError')
+      if (!headersSent) { reject(error); return }
+      if (streamController) { try { streamController.error(error) } catch { /* 流已关闭 */ } }
     })
   })
 }
