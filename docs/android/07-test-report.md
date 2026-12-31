@@ -2,7 +2,7 @@
 
 - 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
 - 测试日期：2026-12-31
-- 结论：**自动化冒烟 6 组 51 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+- 结论：**自动化冒烟 8 组 67 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**64,997,032 字节**，SHA-256 `e2a4f969116d08a70b95ee2b51d0aebc8a38379a7916debed785012dcebed79d` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**65,416,233 字节**，SHA-256 `6302ad24bc08aecf5f48e73598c825b9e85d3a72f813de7f7a5e6b62114f6c75` |
 | APK 内容抽查 | `unzip -l app-debug.apk` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -40,6 +40,8 @@
 | `mobile/smoke/shell.mjs` | 目录选择面板、抽屉打开/收起、点击导航自动收起、返回键逐级关闭（picker → dialog → 抽屉 → 交还系统）、目录按钮位于左上角、添加模型表单 | 12 | **12/12 通过** |
 | `mobile/smoke/editor.mjs` | CodeMirror：中文输入、Ctrl+Z 撤销、重做、全选替换、约 2 万字长文本输入与保存（2 万字→17,008 字） | 6 | **6/6 通过** |
 | `mobile/smoke/patch-field.mjs` | 设定页「AI 微调」：mock SSE 模型返回 JSON → 弹层生成预览（字段级 diff）→ 采用修改写回；并把字段滚到屏幕中部后重开，校验底部抽屉不出屏、返回键关闭抽屉、「采用修改」完整在视口内且直接点按生效 | 9 | **9/9 通过** |
+| `mobile/smoke/review.mjs` | 本地 mock 模型返回结构化审稿 JSON → 正文页点「AI 审稿」→ 审稿报告面板打开；校验面板宽度等于视口、无横向溢出元素、浮动保存按钮已隐藏 | 4 | **4/4 通过** |
+| `mobile/smoke/layout-fit.mjs` | 全页布局巡检（390×844 与 360×780 各跑一次）：书库、新建作品对话框、设定、目录抽屉、设置、设定/架构/蓝图/正文四个阶段、命令面板、章节更多菜单、长文本编辑器；逐页检查横向溢出、被裁切文本、过小可点区域、保存按钮压住其它控件 | 12 | **12/12 通过** |
 
 ### 3.1 关键观测（来自脚本输出）
 
@@ -51,6 +53,8 @@
 - 编辑器：撤销后内容为空，重做后恢复「第一句。」；全选替换为「雨夜列车缓缓进站。」；长文本 19009 字符输入用时约 1.5s，保存后显示「17,008 字 / 已保存」，`project.db` 长度 689,725。
 - 设定页「AI 微调」：mock SSE 模型返回 `{"patchedText":"润色后：…"}`，弹层显示「改后」diff，无「没有保存，期间设定、蓝图或前文改过」报错；点「采用修改」后字段值更新为润色文本（修复 `isDeepStrictEqual` 后通过，见 §4 #10）。
 - 手机底部抽屉：设定页把「世界观」滚到屏幕中部再点「AI 微调」，气泡矩形 `{x:8, y:549, w:374, h:287}` 贴底且不出屏；「采用修改」按钮 `y=782, h=44` 完整落在 844 高的视口内，`elementFromPoint` 命中按钮本身，`touchscreen.tap` 直接触发写回；`window.__pagekinHandleBack()` 返回 `true` 并关闭抽屉。
+- 审稿报告面板：mock 审稿返回 1 条待核实 + 10 条检查通过；面板矩形 `{x:0, y:86, w:390, h:758}`，整屏铺满、无横向溢出；审稿完成后浮动「保存」按钮不再显示（此前会压住报告底部）。
+- 布局巡检：390×844 与 360×780 两档全部 12 项通过。360 宽时架构页头部两个按钮原本溢出 5px，已改为换行/等分；其余页面无溢出、无过小可点区域。
 - 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs`、`patch-field.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
 
 ## 4. 测试过程中修复的缺陷（回归记录）
@@ -68,6 +72,8 @@
 | 9 | 手机无 Ctrl+S 无法保存正文 | 原保存入口只有快捷键 | 新增触屏「保存」按钮（`#pk-save-btn`，派发 Ctrl+S 复用原保存逻辑） |
 | 10 | 设定页「AI 微调」「AI 生成小说配置」总是失败：`GENERATION_SOURCE_CHANGED`（界面文案「没有保存，期间设定、蓝图或前文改过。请重新生成。」） | `mobile/runtime/node-shims.ts` 的 `util.isDeepStrictEqual` 用 `JSON.stringify(a) === JSON.stringify(b)` 实现，**键顺序敏感**；`assertSourcesCurrent` 用 `isDeepStrictEqual(current, run.binding)` 比较重建与已存绑定（`sourceRefs`/`sourceManifest` 键顺序不同）→ 桌面端 Node 深比较通过，Android 端误报来源变化 | 重写为完整的深严格比较（忽略键顺序、比较原型/类型/尺寸，支持 Date、RegExp、Boxed、ArrayBuffer、TypedArray、Map、Set、Error、循环引用） |
 | 11 | 「AI 微调」预览生成后看不到/点不到「采用修改」：气泡锚在触发按钮下方、被限制在剩余高度内滚动，确认按钮落在折叠线以下 | `useAnchoredLayer` 用 `documentElement.clientHeight` 算剩余高度（边到边下偏大），且气泡在窄屏仍按锚点定位、操作栏随内容滚动 | 窄屏 `.pi-popover` 统一改为底部抽屉（贴底、不出屏、带遮罩）；`stage-field-patch-actions` 吸底；`visualViewport` 同步 `--pk-vv-*` 变量驱动对话框/抽屉/提示条避开键盘；返回键改为向顶层浮层派发 Esc；修复后见 §3 底部抽屉观测 |
+| 12 | 「AI 审稿」后的审稿报告在手机上被裁掉右半边，正文被挤成左侧窄条（截图见 `evidence/r01-review-report.png` 修复前后对比） | 审稿报告渲染在正文页自己的 `.stage-ch-sheet-slot`（桌面端为正文右侧 380px 栏），移动端只把外层 `.stage-sheet-slot` 改成浮层，这个内层插槽仍是 `flex: none` 的普通栏位：390 宽下正文被压到 ~57px、面板右侧被 `overflow: hidden` 裁掉；顶栏同时被品牌标/搜索框/运行胶囊挤得作品名只剩「镜…」 | `.stage-ch-sheet-slot` 窄屏改为 `position: absolute; inset: 0` 全屏浮层（空时 `:empty` 隐藏，不拦截正文点击），内部 `.pi-sheet` / 批注面板铺满；顶栏压缩（隐藏重复品牌标、搜索收成图标、运行胶囊只留图标、隐藏菜单快捷键提示）；正文/设定/架构页收紧留白、标题降一档、架构操作按钮换行 |
+| 13 | 浮动「保存」按钮压住审稿报告底部的操作/提示文字与运行面板内容 | 保存按钮只看「编辑器是否存在」，不看是否有浮层覆盖 | `ui-shell.ts` 的 `sync()` 增加 `hasOverlay()`：侧页、审稿报告、对话框、气泡、菜单、命令面板打开时隐藏保存按钮；提示条在浮层打开时移到顶栏下方，避免遮挡底部操作区 |
 
 ## 5. 未执行的测试（如实说明）
 
@@ -77,7 +83,7 @@
 | 真实 LLM 请求（真实 API Key） | 无可用 Key与外部网络凭据；用 mock LLM 验证了配置链路与「已连通」判定，用 mock 原生桥验证了请求/SSE/错误/取消 |
 | 中文输入法组合输入（IME composition） | Playwright 键盘输入不经过真实 IME |
 | 原项目全量 vitest/browser 测试 | 本次未改动 `src/`、`electron/` 业务代码；`tsc` 通过；全量测试耗时长，未在本环境执行 |
-| 完整 AI 工作流（审稿/修稿/定稿/蓝图/知识库嵌入与检索） | 需要真实模型或更完整的 mock 数据；未端到端执行（仅用 mock 跑通设定页「AI 微调」生成预览） |
+| 完整 AI 工作流（审稿/修稿/定稿/蓝图/知识库嵌入与检索） | 需要真实模型或更完整的 mock 数据；未端到端执行（用 mock 跑通了设定页「AI 微调」生成预览与「AI 审稿」→ 审稿报告面板布局，修稿/定稿/蓝图生成仍未跑） |
 | zip 导入、SAF 文件选择、代理、MCP | 尚未实现（见已知问题） |
 
 ## 6. 复现

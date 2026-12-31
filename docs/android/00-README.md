@@ -17,7 +17,7 @@
 | [`08-known-issues.md`](08-known-issues.md) | 已知问题与限制（环境、功能缺口、数据安全、向量、构建、UI） | 5–6 |
 | [`09-build-guide.md`](09-build-guide.md) | 构建与测试命令、环境要求、代码结构速查 | 5–6 |
 | [`_raw/`](_raw/) | 三份原始审计全文（子代理产出） | 1 |
-| [`evidence/`](evidence/) | 手机尺寸仿真测试截图（22 张） | 5 |
+| [`evidence/`](evidence/) | 手机尺寸仿真测试截图（25 张） | 5 |
 
 ## 一句话结论
 

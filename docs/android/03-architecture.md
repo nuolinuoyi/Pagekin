@@ -164,6 +164,10 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 | 左下角悬浮 ☰ 会压住底部操作栏 | ☰ 移到左上角（`top: calc(var(--pk-safe-top) + 4px); left: 8px`），`html.pk-has-spine .stage-topbar` 预留 52px 左边距，避免盖住作品名 |
 | 气泡/弹层高度超出剩余空间，确认按钮滚到折叠线以下点不到 | ≤900px 时 `.pi-popover`（AI 微调、写作、审稿选项等）统一改为底部抽屉：贴底、左右各留 8px、最大高度 `min(var(--pk-vv-height) - 16px, 76dvh)`、内容区滚动；`.stage-field-patch-actions` 用 `position: sticky` 吸底，确认按钮始终可见；`useAnchoredLayer` 窄屏改用 `visualViewport`（跳过抽屉定位、键盘/旋转不误关）；`ui-shell.ts` 同步 `--pk-vv-height/top/center` 与 `--pk-keyboard-inset`，抽屉/对话框/提示条都能避开键盘；打开时加暗色遮罩（`html.pk-popover-open body::before`），返回键/点击遮罩/Esc 均可关闭 |
 | 对话框、侧栏面板、命令面板在小屏被裁切或按钮出屏 | `.pi-dialog` 按 `--pk-vv-height` 居中并限高，标题与按钮区不滚动、正文区内部滚动；`.stage-sheet-slot > .pi-sheet` 铺满内容区，底部操作条 `flex-wrap` + 44px 触控高度；`.stage-palette` 贴顶限高；`.pi-toast-stack` 全宽贴底（有保存按钮时上移，抽屉打开时移到顶部）；小号 `.pi-btn--sm` 高度提到 34px |
+| 审稿报告（正文页右侧 380px 栏）在手机上把正文挤成窄条、面板右半被裁掉 | 审稿报告/批注挂在正文页自己的 `.stage-ch-sheet-slot`（不是外层 `.stage-sheet-slot`），≤900px 时把它改为 `position: absolute; inset: 0` 全屏浮层（空插槽 `:empty { display:none }` 不拦截正文点击），内部 `.pi-sheet` 与 `.paper-ink.cm-annotations` 宽 100% 铺满；底栏补安全区、按钮 44px |
+| 审稿报告/运行面板底部被浮动「保存」按钮压住 | `ui-shell.ts` 的保存按钮同步逻辑增加 `hasOverlay()`：`.stage-sheet-slot .pi-sheet`、`.stage-ch-sheet-slot > *`、对话框、气泡、菜单、命令面板任一打开时隐藏；侧页打开时给 `html` 加 `pk-sheet-open`，提示条移到顶栏下方 |
+| 顶栏在 390 宽下塞不下（作品名被截成「镜…」） | ≤900px 隐藏顶栏重复的品牌标；搜索收成 34px 图标（`.stage-topbar-center { width: 34px; flex: none }`）；运行状态胶囊只保留圆环/图标（`font-size: 0`）；隐藏菜单中的 `Ctrl+…` 快捷键提示与正文页快捷键提示；`html.pagekin-android.pk-has-spine .stage-topbar` 保持 52px 左边距 |
+| 正文/设定/架构页沿用桌面大留白，手机上一屏信息过少 | 正文 `.stage-ch-scroll` 左右 8px、`.stage-ch-page` 内边距 20/16px，标题 38→26px；设定页内边距 20/16、标题 36→26px、数字 44→36px；`.arch-title` 26px，`.arch-header-actions` 换行并等分按钮（360 宽不再溢出）；正文页末尾为保存按钮预留 96px |
 
 ## 6. 离线与缓存
 

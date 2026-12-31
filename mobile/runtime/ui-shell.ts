@@ -61,8 +61,11 @@ function ensureSaveButton(): void {
   })
   document.body.appendChild(button)
   let scheduled = false
+  const hasOverlay = (): boolean => !!document.querySelector(
+    '.stage-sheet-slot .pi-sheet, .stage-ch-sheet-slot > *, [role="dialog"], [role="alertdialog"], .pi-popover, .pi-menu, .stage-palette',
+  )
   const sync = (): void => {
-    const visible = !!document.querySelector('.stage-shell .cm-content')
+    const visible = !!document.querySelector('.stage-shell .cm-content') && !hasOverlay()
     button.classList.toggle('is-visible', visible)
     mHtml.classList.toggle('pk-has-editor', visible)
   }
@@ -193,6 +196,8 @@ function installPopoverSheetState(): void {
   let scheduled = false
   const sync = (): void => {
     mHtml.classList.toggle('pk-popover-open', !!document.querySelector('.pi-popover'))
+    const sheetOpen = !!document.querySelector('.stage-sheet-slot .pi-sheet, .stage-ch-sheet-slot > *')
+    mHtml.classList.toggle('pk-sheet-open', sheetOpen)
   }
   sync()
   new MutationObserver(() => {

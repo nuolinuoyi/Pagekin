@@ -30,9 +30,9 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
 
 /* ===== 窄屏：侧栏改为抽屉 ===== */
 @media (max-width: 900px) {
-  .stage-frame { position: relative; }
+  html.pagekin-android .stage-frame { position: relative; }
 
-  .stage-spine {
+  html.pagekin-android .stage-spine {
     position: fixed;
     top: calc(46px + var(--pk-safe-top));
     left: 0;
@@ -48,7 +48,7 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
   }
   html.pk-spine-open .stage-spine { transform: translateX(0); }
 
-  .pk-spine-backdrop {
+  html.pagekin-android .pk-spine-backdrop {
     position: fixed;
     inset: 0;
     z-index: 75;
@@ -57,7 +57,7 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
   }
   html.pk-spine-open .pk-spine-backdrop { display: block; }
 
-  #pk-menu-btn {
+  html.pagekin-android #pk-menu-btn {
     position: fixed;
     left: 8px;
     top: calc(var(--pk-safe-top) + 4px);
@@ -78,7 +78,7 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
   /* 左上角目录按钮占据顶栏左端，避免遮挡作品名 */
   html.pk-has-spine .stage-topbar { padding-left: 52px; }
 
-  #pk-save-btn {
+  html.pagekin-android #pk-save-btn {
     position: fixed;
     right: 14px;
     bottom: calc(18px + var(--pk-safe-bottom));
@@ -97,17 +97,15 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
     justify-content: center;
     box-shadow: 0 6px 18px rgba(0, 0, 0, .2);
   }
-  #pk-save-btn.is-visible { display: inline-flex; }
+  html.pagekin-android #pk-save-btn.is-visible { display: inline-flex; }
 
-  .stage-panel { margin: 0 !important; border-radius: 0 !important; }
-  .stage-topbar { padding: 0 10px; gap: 8px; }
-  .stage-topbar .stage-crumbs { display: none; }
-  .stage-topbar .stage-search { flex: 1; min-width: 0; }
-  .stage-tabs { overflow-x: auto; scrollbar-width: none; }
-  .stage-tabs::-webkit-scrollbar { display: none; }
+  html.pagekin-android .stage-panel { margin: 0 !important; border-radius: 0 !important; }
+  html.pagekin-android .stage-topbar .stage-crumbs { display: none; }
+  html.pagekin-android .stage-tabs { overflow-x: auto; scrollbar-width: none; }
+  html.pagekin-android .stage-tabs::-webkit-scrollbar { display: none; }
 
-  .stage-sheet-slot,
-  .stage-sheet-slot[data-wide] {
+  html.pagekin-android .stage-sheet-slot,
+  html.pagekin-android .stage-sheet-slot[data-wide] {
     width: 100% !important;
     max-width: 100vw;
     position: absolute;
@@ -115,15 +113,89 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
     z-index: var(--z-sheet, 40);
   }
 
-  .stage-spine .stage-row,
-  .stage-spine .stage-chapter { min-height: 46px; }
+  /* 正文页右侧面板（审稿报告 / 批注）：窄屏改为全屏浮层，不再挤占正文、也不越出屏幕 */
+  html.pagekin-android .stage-ch-sheet-slot {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-sheet, 40);
+    width: 100%;
+    background: var(--paper, #f7f3e8);
+    box-shadow: -8px 0 28px rgba(0, 0, 0, .18);
+  }
+  html.pagekin-android .stage-ch-sheet-slot:empty { display: none; }
+  html.pagekin-android .stage-ch-sheet-slot > .pi-sheet,
+  html.pagekin-android .stage-ch-sheet-slot > .paper-ink.cm-annotations {
+    flex: 1;
+    width: 100% !important;
+    min-width: 0;
+    height: 100%;
+    max-height: 100%;
+    border-left: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  html.pagekin-android .stage-ch-sheet-slot .pi-sheet-body { -webkit-overflow-scrolling: touch; }
+  html.pagekin-android .stage-ch-sheet-slot .pi-sheet-foot { flex-wrap: wrap; padding: 10px 16px calc(10px + var(--pk-safe-bottom)); }
+  html.pagekin-android .stage-ch-sheet-slot .pi-sheet-foot .pi-btn { min-height: 44px; }
 
-  [role='dialog'] {
+  /* 顶栏在手机上压缩：隐藏重复的品牌标，搜索收成图标，避免作品名被挤成「镜…」 */
+  html.pagekin-android .stage-topbar { padding: 0 8px; gap: 4px; }
+  html.pagekin-android.pk-has-spine .stage-topbar { padding-left: 52px; }
+  html.pagekin-android .stage-topbar .stage-brand { display: none; }
+  html.pagekin-android .stage-topbar-center { flex: 0 0 auto; width: 34px; min-width: 0; }
+  html.pagekin-android .stage-topbar .stage-search { width: 34px; flex: none; justify-content: center; padding: 0; }
+  html.pagekin-android .stage-topbar .stage-search .stage-search-hint,
+  html.pagekin-android .stage-topbar .stage-search kbd { display: none !important; }
+  html.pagekin-android .stage-topbar .stage-work-title { padding: 0 4px; }
+  html.pagekin-android .stage-topbar .stage-goal { font-size: var(--fs-12); }
+
+  /* 运行状态胶囊在手机上只保留图标/圆环，点开仍是运行面板，避免顶栏被文字撑满 */
+  html.pagekin-android .stage-topbar .stage-capsule {
+    flex: none;
+    max-width: 34px;
+    padding: 0 6px;
+    justify-content: center;
+    gap: 0;
+    font-size: 0;
+  }
+  html.pagekin-android .stage-topbar .stage-capsule .stage-capsule-label,
+  html.pagekin-android .stage-topbar .stage-capsule .stage-capsule-value,
+  html.pagekin-android .stage-topbar .stage-capsule .stage-capsule-cue,
+  html.pagekin-android .stage-topbar .stage-capsule .stage-capsule-wait { display: none; }
+
+  /* 正文页排版收紧：去掉桌面端的大留白，避免正文被挤成窄条 */
+  html.pagekin-android .stage-ch-scroll { padding: 0 8px calc(96px + var(--pk-safe-bottom)); }
+  html.pagekin-android .stage-ch-page { margin: 8px auto 0; padding: 20px 16px 40px; border-radius: 14px; }
+  html.pagekin-android .stage-ch-numeral { font-size: 40px; }
+  html.pagekin-android .stage-ch-title { font-size: 26px; }
+  html.pagekin-android .stage-ch-titlerow { margin-top: 8px; }
+  html.pagekin-android .stage-ch-actions { margin: 16px 0 18px; padding-bottom: 14px; }
+
+  /* 各阶段大标题缩小一号，手机上一屏能看全标题与首屏内容 */
+  html.pagekin-android .stage-setup-title,
+  html.pagekin-android .arch-title { font-size: 26px; }
+  html.pagekin-android .stage-setup-inner { padding: 20px 16px 32px; gap: 16px; }
+  html.pagekin-android .stage-setup-numeral { font-size: 36px; }
+  html.pagekin-android .stage-setup-title { margin: 10px 0 8px; }
+  /* 页内文字链接补足点按高度 */
+  html.pagekin-android .stage-setup-inline-link { display: inline-flex; align-items: center; min-height: 32px; }
+  /* 架构页头部操作按钮在窄屏换行，不冲出屏幕 */
+  html.pagekin-android .arch-header-actions { flex: 1 1 100%; flex-wrap: wrap; gap: 8px; }
+  html.pagekin-android .arch-header-actions .pi-btn { flex: 1 1 auto; justify-content: center; }
+  /* 菜单里的桌面快捷键提示在手机上无意义 */
+  html.pagekin-android .paper-ink .pi-menu kbd { display: none; }
+  /* 桌面快捷键提示（Ctrl+S 保存）在手机上没有意义，也会挤占操作栏 */
+  html.pagekin-android .stage-ch-hint { display: none; }
+
+  html.pagekin-android .stage-spine .stage-row,
+  html.pagekin-android .stage-spine .stage-chapter { min-height: 46px; }
+
+  html.pagekin-android [role='dialog'] {
     max-width: calc(100vw - 16px) !important;
     max-height: 88dvh !important;
   }
 
-  .pi-menu-item { min-height: 44px; }
+  html.pagekin-android .pi-menu-item { min-height: 44px; }
 }
 
 /* ===== 编辑器与软键盘 ===== */
@@ -243,9 +315,10 @@ html.pagekin-android {
   html.pagekin-android.pk-has-editor .paper-ink .pi-toast-stack {
     bottom: calc(76px + var(--pk-safe-bottom) + var(--pk-keyboard-inset, 0px));
   }
-  /* 底部抽屉打开时提示条移到顶部，避免盖住确认按钮 */
-  html.pagekin-android.pk-popover-open .paper-ink .pi-toast-stack {
-    top: calc(var(--pk-safe-top) + 8px);
+  /* 底部抽屉 / 侧页打开时提示条移到顶部，避免盖住底部操作栏 */
+  html.pagekin-android.pk-popover-open .paper-ink .pi-toast-stack,
+  html.pagekin-android.pk-sheet-open .paper-ink .pi-toast-stack {
+    top: calc(var(--pk-safe-top) + 52px);
     bottom: auto;
   }
   html.pagekin-android .paper-ink .pi-toast { width: auto; max-width: none; }
