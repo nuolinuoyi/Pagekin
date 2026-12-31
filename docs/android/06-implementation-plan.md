@@ -65,7 +65,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,802 字节**，SHA-256 `4421e2f90894610bc958eba4065b56f4250059da0e21e3837fbfc248533fd8b7`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**64,997,003 字节**，SHA-256 `240799e68f935aae66ca66e3f29c508bf4a223f573ac2afd0740619eb2060244`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（22 张截图）+ `07-test-report.md` 中的断言结果。
 
