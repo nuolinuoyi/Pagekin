@@ -1,7 +1,7 @@
 // 移动端对桌面专属通道的覆盖：窗口控制、自动更新、系统对话框
 import { electronShim } from './electron-shim'
 import { APP_VERSION } from './version'
-import { pickDirectory } from './dir-picker'
+import { showPicker } from './dir-picker'
 import { normalizePath, vfsExists } from './vfs'
 
 export interface OverrideOptions {
@@ -43,31 +43,46 @@ function installDialogBridge(): void {
     title?: string
     defaultPath?: string
     properties?: string[]
+    filters?: Array<{ name?: string; extensions?: string[] }>
   }) => {
     const properties = options?.properties ?? []
     const wantsDirectory = properties.includes('openDirectory')
+    const multiple = properties.includes('multiSelections')
     const startPath = options?.defaultPath && vfsExists(options.defaultPath)
       ? normalizePath(options.defaultPath)
       : '/storage/projects'
-    const picked = await pickDirectory({
+    const paths = await showPicker({
       title: options?.title ?? (wantsDirectory ? '选择目录' : '选择文件'),
       startPath,
+      mode: wantsDirectory ? 'dir' : 'file',
+      multiple,
+      accept: collectExtensions(options?.filters),
     })
-    if (!picked) return { canceled: true, filePaths: [] }
-    return { canceled: false, filePaths: [picked] }
+    if (!paths || paths.length === 0) return { canceled: true, filePaths: [] }
+    return { canceled: false, filePaths: paths }
   }
   dialog.showSaveDialog = async (options?: { title?: string; defaultPath?: string }) => {
     const defaultPath = options?.defaultPath ? normalizePath(options.defaultPath) : '/storage/projects'
     const slash = defaultPath.lastIndexOf('/')
     const dir = slash > 0 ? defaultPath.slice(0, slash) : '/storage/projects'
     const fileName = slash >= 0 ? defaultPath.slice(slash + 1) : ''
-    const picked = await pickDirectory({
+    const paths = await showPicker({
       title: options?.title ?? '选择保存位置',
       startPath: dir,
-      allowCreate: true,
+      mode: 'save',
       fileName,
     })
-    if (!picked) return { canceled: true }
-    return { canceled: false, filePath: picked }
+    if (!paths || paths.length === 0) return { canceled: true }
+    return { canceled: false, filePath: paths[0] }
   }
+}
+
+function collectExtensions(filters?: Array<{ name?: string; extensions?: string[] }>): string[] {
+  const out: string[] = []
+  for (const filter of filters ?? []) {
+    for (const extension of filter.extensions ?? []) {
+      if (extension && extension !== '*') out.push(extension.toLowerCase())
+    }
+  }
+  return out
 }

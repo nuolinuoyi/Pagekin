@@ -37,7 +37,7 @@
 3. 在 `/storage/projects/<新作品名>/.ai-novel/` 下写入 `project.db`、`project.json`（如缺失按当前 `storageFormat/storageVersion` 生成并保留 `projectId`）。
 4. 调用原 `project:open` 流程：`project-sqlite-migration` 校验/升级 schema（当前 latest=15），失败时保持原文件不动并备份为 `project.db.bak`。
 
-现状：第 2 步的 SAF 桥（Java `ACTION_OPEN_DOCUMENT` + 把字节交给 JS 写 VFS）尚未实现；第 3、4 步依赖的原代码链路已就绪（`project-sqlite-migration`、`project:open` 在 Android 运行时里可用）。因此**目前不能从手机存储导入桌面作品**，这是本项目最大的未完成项（见 `06-known-issues.md`）。
+现状：第 2 步已具备文件访问能力——`NativeFsBridge`（`window.PagekinFs`）提供手机共享存储的浏览/读取，选择面板里选中的文件会复制进 VFS `/storage/imports/<批次>/`；但「整个 `.ai-novel` 目录导入」尚无入口（只有单文件复制，zip 解压仍是桩）。第 3、4 步依赖的原代码链路已就绪（`project-sqlite-migration`、`project:open` 在 Android 运行时里可用）。
 
 **路径 B：`.ainovel` 归档导入导出**
 

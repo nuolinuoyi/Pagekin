@@ -14,6 +14,8 @@ public class MainActivity extends BridgeActivity {
         if (getBridge() != null && getBridge().getWebView() != null) {
             getBridge().getWebView().addJavascriptInterface(
                     new NativeHttpBridge(getBridge().getWebView()), "PagekinHttp");
+            getBridge().getWebView().addJavascriptInterface(
+                    new NativeFsBridge(this), "PagekinFs");
         }
     }
 

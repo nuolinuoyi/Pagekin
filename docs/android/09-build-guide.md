@@ -65,6 +65,7 @@ node mobile/smoke/native-http.mjs  # 原生 HTTP 桥协议（mock 桥）
 node mobile/smoke/model-config.mjs # AI 模型配置（内置 mock LLM 服务）
 node mobile/smoke/shell.mjs        # 抽屉 / 返回键 / 目录面板 / 模型表单
 node mobile/smoke/editor.mjs       # 撤销重做 / 选区替换 / 2 万字长文本保存
+node mobile/smoke/device-files.mjs # 手机存储浏览 / 导入 / 导出（mock PagekinFs）
 
 # 或（锁文件已同步的环境）pnpm run test:android 串行执行
 ```
@@ -101,7 +102,7 @@ unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/pub
 | `mobile/runtime/vector-store.ts`、`lance-database.ts` | LanceDB 纯 JS 替代（JSON 向量 + 暴力检索） |
 | `mobile/runtime/project-sqlite-host.ts` | 原 worker 的进程内实现 |
 | `mobile/runtime/ui-shell.ts`、`dir-picker.ts` | 抽屉、返回键、软键盘同步、目录选择面板、保存按钮 |
-| `android/app/src/main/java/com/pagekin/android/` | `MainActivity`（返回键 / JS 桥注入）、`NativeHttpBridge` |
+| `android/app/src/main/java/com/pagekin/android/` | `MainActivity`（返回键 / JS 桥注入）、`NativeHttpBridge`、`NativeFsBridge`（手机存储文件桥 `PagekinFs`） |
 | `mobile/smoke/*.mjs` | 手机仿真冒烟测试 |
 
 ## 7. 注意事项

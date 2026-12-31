@@ -17,16 +17,16 @@
 | 10 | 版本 / 草稿版本切换 / 版本历史 | `VersionSwitcher`、`db:draft-*` | SQLite | 可用 | 原代码 + sql.js | 已迁移·待真机验证 | 通道已注册；《版本历史》页面未单独回归 |
 | 11 | 审稿 / 修稿 / 定稿 | `stage/chapter`、`review-*` | LLM + SQLite | 可用 | 原代码 + 原生 HTTP | 已迁移·待真机验证 | 未在 mock 模型下完整跑审稿流程 |
 | 12 | 剧情与伏笔 | `stage/plot` | SQLite | 可用 | 原代码 | 已迁移·待真机验证 | 构建通过，未回归 |
-| 13 | 知识库（文档导入、知识副本、检索） | `stage/knowledge`、`kb-controller` | SQLite + LanceDB + embedding | 部分 | 原代码 + `vector-store.ts`/`lance-database.ts` 纯 JS 后端 | 部分 | 构建通过；**向量检索未做端到端运行验证**（见已知问题） |
+| 13 | 知识库（文档导入、知识副本、检索） | `stage/knowledge`、`kb-controller` | SQLite + LanceDB + embedding | 部分 | 原代码 + `vector-store.ts`/`lance-database.ts` 纯 JS 后端；`PagekinFs` 手机存储文件选择（复制进 VFS） | 部分 | `device-files.mjs`：从手机目录选文档导入知识库成功；**向量检索未做端到端运行验证**（见已知问题） |
 | 14 | 检索模型 / 重排模型 / Embedding 空间 | `models.json`、`embedding-spaces.json`、`llm-controller` | LLM/Embedding HTTP | 可用 | 原代码 + 原生 HTTP；向量后端换 JSON | 部分 | 模型配置页支持（`model-config.mjs` 验证了默认模型保存）；检索模型/重排模型未做端到端请求验证 |
 | 15 | AI 模型配置（OpenAI/Responses/Gemini/Anthropic/Ollama/自定义等） | `Settings` → `AI 模型`、`llm-controller` | HTTP、key 存储 | 可用 | 原渲染层 + 原生 HTTP 桥；`safeStorage` 用本地 shim | 已迁移·已验证 | `model-config.mjs`：mock LLM 服务器 → 添加模型 → 保存 → `models.json` 落盘 |
 | 16 | AI 请求与流式（SSE） | `electron/llm`、`llm-controller` | `fetch`、`ReadableStream` | 可用 | `native-http.ts` + `NativeHttpBridge.java`（分块 base64 回调） | 已迁移·已验证（协议层） | `native-http.mjs`：普通响应、SSE 多块、错误、abort 全部通过（mock 原生桥） |
 | 17 | 分工模型 / 默认模型 | `stage/settings`、`config.json` | 同 15 | 可用 | 原代码 | 已迁移·待真机验证 | 设置页分区可见（`shell.mjs`、`model-config.mjs` 截图），交互未逐项回归 |
 | 18 | 提示词模板 / 写作 Skills | `stage/settings`、skills 目录 | fs | 可用 | VFS | 已迁移·待真机验证 | 设置分区可见，未回归 |
 | 19 | 网络代理设置 | settings、`applySavedNetworkProxy` | 系统代理/Chromium | 不可用 | **未实现**：HttpURLConnection 走系统网络，不读取项目的 HTTP 代理配置 | 未迁移 | 已知问题 |
-| 20 | 导入旧项目 / 导入小说（zip、桌面 `project.db`） | `import-controller`、`yauzl` | `yauzl`、原生文件对话框 | 不可用 | 原生文件对话框未接 SAF；`yauzl` 为桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`） | 未迁移 | 已知问题 |
-| 21 | 项目备份 / 导出 | `backup`、`project-backup` | zip、文件对话框 | 部分 | 逻辑依赖的 zip/dialog 能力未接 | 部分/未验证 | 已知问题 |
-| 22 | 数据迁移（桌面 → Android） | 无（原仅桌面） | 桌面文件导入 | 未实现 | 设计见 `04-data-migration.md`；当前只能用「打开作品」指向 VFS 内已有目录（需要导入通道） | 未迁移 | 已知问题 |
+| 20 | 导入旧项目 / 导入小说（zip、桌面 `project.db`） | `import-controller`、`yauzl` | `yauzl`、原生文件对话框 | 部分 | 手机存储文件选择已可用（`PagekinFs`）；`yauzl` 仍为桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`），zip 解压不可用 | 部分迁移 | 文件选择已验证；zip 解压仍失败（已知问题） |
+| 21 | 项目备份 / 导出 | `backup`、`project-backup` | zip、文件对话框 | 部分 | 导出文本可写到手机目录（`device-out` 写穿透）；保存对话框改为目录+文件名选择；归档 zip 未打通 | 部分 | `device-files.mjs` 验证了手机目录 rewrite 成功；归档未验证（已知问题） |
+| 22 | 数据迁移（桌面 → Android） | 无（原仅桌面） | 桌面文件导入 | 未实现 | 设计见 `04-data-migration.md`；文件可复制进 VFS `/storage/imports/`，但没有整目录导入/迁移入口 | 未迁移 | 已知问题 |
 | 23 | 回收站 / 删除作品 | `stage` 相关 | SQLite、fs | 可用 | 原代码 | 已迁移·待真机验证 | 构建通过，未回归 |
 | 24 | 外观 / 主题 / 字号 | settings、`cli/theme` | CSS 变量 | 可用 | 原代码 + 安全区适配 | 已迁移·待真机验证 | 页面渲染正常，缩放快捷键在移动端无键盘 |
 | 25 | 窗口控制（最小化/最大化/关闭/沉浸） | `window:*` | BrowserWindow | 不适用 | `overrides.ts` 覆盖为 no-op，隐藏 `.stage-window-controls` | 已迁移（语义替换） | `shell.mjs` 未点击这些按钮（已隐藏） |

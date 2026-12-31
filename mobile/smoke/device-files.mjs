@@ -1,0 +1,219 @@
+// 验证手机存储访问：选择器能进「手机存储」、导入文档到知识库、导出写入真实目录
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist-android')
+const port = Number(process.env.SMOKE_PORT ?? 4195)
+const shots = process.env.SHOT_DIR ?? '/tmp/pagekin-shots'
+const bookName = '山雾来信'
+fs.mkdirSync(shots, { recursive: true })
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' }
+
+const server = await new Promise(resolve => {
+  const s = http.createServer((req, res) => {
+    const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0])
+    let filePath = path.join(root, urlPath === '/' ? 'index.html' : urlPath)
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) filePath = path.join(filePath, 'index.html')
+    if (!fs.existsSync(filePath)) filePath = path.join(root, 'index.html')
+    res.writeHead(200, { 'Content-Type': mime[path.extname(filePath)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
+    fs.createReadStream(filePath).pipe(res)
+  })
+  s.listen(port, '127.0.0.1', () => resolve(s))
+})
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/root/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome' })
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'zh-CN', userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' })
+
+// 模拟原生文件桥：内存里的「手机存储」
+const installMock = initialGranted => {
+  const enc = text => btoa(unescape(encodeURIComponent(text)))
+  const dec = text => decodeURIComponent(escape(atob(text)))
+  const state = {
+    granted: initialGranted,
+    root: '/storage/emulated/0',
+    files: new Map([
+      ['/storage/emulated/0/Download/参考.txt', '山雾散去的清晨，她带着旧地图走进车站。\n\n这是手机上的一篇参考文档。'],
+      ['/storage/emulated/0/Documents/旧稿.md', '# 旧稿\n旧稿内容'],
+    ]),
+    dirs: ['/storage/emulated/0/Download', '/storage/emulated/0/Documents'],
+    writes: [],
+    reads: [],
+    calls: [],
+  }
+  window.__mockDevice = state
+  window.PagekinFs = {
+    info: () => JSON.stringify({ ok: true, sdk: 35, granted: state.granted, root: state.root }),
+    requestAccess: () => { state.calls.push('requestAccess'); state.granted = true },
+    list: p => {
+      state.calls.push(`list:${p}`)
+      if (!state.granted) return JSON.stringify({ ok: false, error: 'NO_ACCESS' })
+      const prefix = p.replace(/\/+$/, '') + '/'
+      const entries = []
+      for (const dir of state.dirs) {
+        if (dir.startsWith(prefix) && !dir.slice(prefix.length).includes('/')) entries.push({ name: dir.slice(prefix.length), dir: true, size: 0, mtimeMs: 0 })
+      }
+      for (const [file, content] of state.files) {
+        if (file.startsWith(prefix) && !file.slice(prefix.length).includes('/')) entries.push({ name: file.slice(prefix.length), dir: false, size: content.length, mtimeMs: 0 })
+      }
+      return JSON.stringify({ ok: true, entries })
+    },
+    stat: p => JSON.stringify({
+      ok: true,
+      exists: state.files.has(p) || state.dirs.includes(p) || p === state.root,
+      dir: state.dirs.includes(p) || p === state.root,
+      size: state.files.has(p) ? state.files.get(p).length : 0,
+      mtimeMs: 0,
+    }),
+    read: p => {
+      state.reads.push(p)
+      if (!state.granted) return JSON.stringify({ ok: false, error: 'NO_ACCESS' })
+      if (!state.files.has(p)) return JSON.stringify({ ok: false, error: 'NOT_A_FILE' })
+      return JSON.stringify({ ok: true, data: enc(state.files.get(p)) })
+    },
+    write: (p, b64) => {
+      state.files.set(p, dec(b64))
+      state.writes.push(p)
+      return JSON.stringify({ ok: true })
+    },
+    mkdirs: p => { state.calls.push(`mkdirs:${p}`); return JSON.stringify({ ok: true }) },
+    delete: p => { state.files.delete(p); return JSON.stringify({ ok: true }) },
+    rename: (from, to) => {
+      const content = state.files.get(from)
+      if (content !== undefined) { state.files.set(to, content); state.files.delete(from) }
+      return JSON.stringify({ ok: true })
+    },
+  }
+}
+
+await context.addInitScript(installMock, true)
+
+const page = await context.newPage()
+const logs = []
+page.on('console', message => { if (message.type() === 'error') logs.push(`[${message.type()}] ${message.text()}`) })
+page.on('pageerror', error => logs.push(`[pageerror] ${error.message}`))
+const shot = async name => { await page.screenshot({ path: `${shots}/${name}.png` }); console.log('shot', name) }
+const results = []
+const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`) }
+
+const PICKER = '.pagekin-picker'
+
+try {
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load', timeout: 60000 })
+  await page.waitForTimeout(3000)
+  const reject = page.getByRole('button', { name: '不参与' })
+  if (await reject.count()) { await reject.first().click({ timeout: 5000 }).catch(() => {}); await page.waitForTimeout(400) }
+  await page.getByText('新建作品', { exact: false }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(600)
+  await page.locator('.pi-input').first().fill(bookName)
+  await page.getByText('选择', { exact: false }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(700)
+  await page.getByText('选择此目录', { exact: false }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(500)
+  await page.getByText('创建作品', { exact: false }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(4000)
+
+  // 进入知识库
+  await page.locator('#pk-menu-btn').click({ timeout: 8000 })
+  await page.waitForTimeout(500)
+  await page.locator('.stage-spine .stage-row', { hasText: '知识库' }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(1800)
+  check('进入知识库页面', (await page.getByText('导入创作资料').count()) > 0)
+
+  // 打开导入文档选择器
+  await page.getByText('导入创作资料').first().click({ timeout: 8000 })
+  await page.waitForTimeout(800)
+  check('打开导入文档选择面板', await page.locator(PICKER).isVisible())
+  check('选择面板出现「手机存储」入口', (await page.locator(`${PICKER} li`, { hasText: '手机存储' }).count()) > 0)
+  await shot('d01-picker-vfs')
+
+  // 进入手机存储 → Download → 选文件
+  await page.locator(`${PICKER} li`, { hasText: '手机存储' }).first().click()
+  await page.waitForTimeout(500)
+  check('进入手机存储根目录', (await page.locator(`${PICKER} .pk-path`).innerText()).includes('/storage/emulated/0'))
+  check('手机存储列出 Download 目录', (await page.locator(`${PICKER} li`, { hasText: 'Download' }).count()) > 0)
+  await page.locator(`${PICKER} li`, { hasText: 'Download' }).first().click()
+  await page.waitForTimeout(500)
+  check('Download 目录列出 参考.txt', (await page.locator(`${PICKER} li`, { hasText: '参考.txt' }).count()) > 0)
+  await shot('d02-picker-device')
+
+  await page.locator(`${PICKER} li`, { hasText: '参考.txt' }).first().click()
+  await page.waitForTimeout(400)
+  const primaryText = await page.locator(`${PICKER} button.pk-primary`).innerText()
+  check('选中文件后按钮显示 1 个文件', primaryText.includes('1 个文件'), primaryText)
+  await page.locator(`${PICKER} button.pk-primary`).click()
+  await page.waitForTimeout(1500)
+
+  // 导入完成：文档出现在知识库列表
+  let imported = false
+  for (let i = 0; i < 30; i += 1) {
+    const body = await page.evaluate(() => document.body.innerText)
+    if (body.includes('参考')) { imported = true; break }
+    await page.waitForTimeout(500)
+  }
+  check('导入的手机文档出现在知识库列表', imported)
+  await shot('d03-imported')
+
+  const importedPath = await page.evaluate(async () => {
+    const debug = window.__pagekinDebug
+    const batches = debug.list('/storage/imports')
+    if (!Array.isArray(batches) || batches.length === 0) return null
+    const entries = debug.list(`/storage/imports/${batches[0].name}`)
+    return entries && entries.length ? `/storage/imports/${batches[0].name}/${entries[0].name}` : null
+  })
+  const importedText = importedPath ? await page.evaluate(p => window.__pagekinDebug.readFile(p), importedPath) : ''
+  check('导入文件已复制进 VFS 且内容一致', Boolean(importedPath) && importedText.includes('山雾散去的清晨'), importedPath || 'none')
+
+  // 导出：授权目录并写入真实存储
+  await page.locator(`${PICKER}`).count().catch(() => 0)
+  const grantPromise = page.evaluate(() => window.__pagekinDebug.invoke('dialog:select-export-directory'))
+  await page.waitForTimeout(500)
+  check('打开导出目录选择面板', await page.locator(PICKER).isVisible())
+  await page.locator(`${PICKER} li`, { hasText: '手机存储' }).first().click()
+  await page.waitForTimeout(400)
+  await page.locator(`${PICKER} li`, { hasText: 'Download' }).first().click()
+  await page.waitForTimeout(400)
+  await page.locator(`${PICKER} button.pk-primary`).click()
+  const grant = await grantPromise
+  check('选中手机目录后返回导出授权', Boolean(grant) && typeof grant.grantId === 'string', JSON.stringify(grant).slice(0, 120))
+
+  const writeResult = await page.evaluate(async gid => window.__pagekinDebug.invoke('fs:grant-write-file', gid, '导出测试.txt', '导出内容 abc'), grant.grantId)
+  console.log('grant-write-file =>', JSON.stringify(writeResult))
+  check('grant 写文件返回成功', Boolean(writeResult && writeResult.success), JSON.stringify(writeResult).slice(0, 160))
+  const deviceFiles = await page.evaluate(() => [...window.__mockDevice.files.entries()])
+  const written = deviceFiles.find(([p]) => p === '/storage/emulated/0/Download/导出测试.txt')
+  check('真实目录收到导出文件', Boolean(written) && written[1] === '导出内容 abc', written ? `${written[0]} len=${written[1].length}` : JSON.stringify(deviceFiles.map(x => x[0])))
+
+  // 未授权：先显示授权按钮，授权后列表自动刷新
+  const context2 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'zh-CN', userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' })
+  await context2.addInitScript(installMock, false)
+  const page2 = await context2.newPage()
+  await page2.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load', timeout: 60000 })
+  await page2.waitForTimeout(2500)
+  const pickerPromise = page2.evaluate(() => window.aiNovelAPI.invoke('dialog:select-knowledge-files'))
+  await page2.waitForSelector('.pagekin-picker', { timeout: 15000 })
+  await page2.locator(`${PICKER} li`, { hasText: '手机存储' }).first().click()
+  await page2.waitForTimeout(500)
+  const grantButton = page2.locator(`${PICKER} button.pk-grant`)
+  check('未授权时显示授权按钮', await grantButton.isVisible())
+  check('未授权时提示所有文件访问权限', (await page2.locator(`${PICKER} .pk-note`).innerText()).includes('所有文件访问权限'))
+  await grantButton.click()
+  await page2.waitForTimeout(2200)
+  check('授权后自动列出手机目录', (await page2.locator(`${PICKER} li`, { hasText: 'Download' }).count()) > 0)
+  await page2.locator(`${PICKER} button`, { hasText: '取消' }).click()
+  await pickerPromise
+  await context2.close()
+} catch (error) {
+  check('流程执行未中断', false, error.message.split('\n')[0])
+  await shot('d99-error')
+  console.log('ERROR BODY:', (await page.evaluate(() => document.body.innerText)).slice(0, 800))
+}
+
+const failed = results.filter(item => !item.ok)
+console.log(`--- 结果: ${results.length - failed.length}/${results.length} 通过 ---`)
+if (logs.length) console.log('--- 控制台错误 ---\n' + logs.slice(-8).join('\n'))
+await browser.close()
+server.close()
+process.exitCode = failed.length ? 1 : 0

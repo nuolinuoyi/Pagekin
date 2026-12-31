@@ -18,13 +18,13 @@
 | [`09-build-guide.md`](09-build-guide.md) | 构建与测试命令、环境要求、代码结构速查 | 5–6 |
 | [`10-handoff.md`](10-handoff.md) | **会话交接文档**：现状、约束、环境与命令、架构、修复历史、测试、窄屏策略、处理流程、待办、新会话开场清单 | 交接 |
 | [`_raw/`](_raw/) | 三份原始审计全文（子代理产出） | 1 |
-| [`evidence/`](evidence/) | 手机尺寸仿真测试截图（25 张） | 5 |
+| [`evidence/`](evidence/) | 手机尺寸仿真测试截图（35 张） | 5 |
 
 ## 一句话结论
 
 采用「**Capacitor 7 壳 + WebView 内直接运行原 Electron 主进程代码**」：用兼容层把 `electron`、`better-sqlite3`（→ sql.js）、`node:fs`（→ 内存 VFS + IndexedDB）、`@lancedb/lancedb`（→ 纯 JS 向量存储）、`worker_threads`（→ 进程内）、`fetch`（→ 原生 HTTP 桥）替换掉，渲染层与业务代码原样复用，共注册 **348** 个 IPC 通道。已能真实构建出 `app-debug.apk`，并在 390×844 的 Chromium 手机仿真下跑通「新建作品 → 起笔 → 输入 → 保存 → 重载恢复」「AI 模型配置」「原生 HTTP 协议（含 SSE/取消）」「抽屉/返回键/目录选择」「编辑器撤销替换长文本」。
 
-**未验证/未实现的部分在 [`05-feature-map.md`](05-feature-map.md) 与 [`08-known-issues.md`](08-known-issues.md) 中逐项列出**：没有 Android 真机/模拟器（无 KVM），SAF 导入/导出与 zip（yauzl）未实现，代理/MCP 不可用，向量检索未端到端验证，`models.json` 中 API Key 仍为明文等。
+**未验证/未实现的部分在 [`05-feature-map.md`](05-feature-map.md) 与 [`08-known-issues.md`](08-known-issues.md) 中逐项列出**：没有 Android 真机/模拟器（无 KVM），手机存储访问（`PagekinFs`）仅用 mock 原生桥验证、真机未装 APK 验证；zip（yauzl）未实现，代理/MCP 不可用，向量检索未端到端验证，`models.json` 中 API Key 仍为明文等。
 
 ## 快速命令
 
@@ -32,7 +32,7 @@
 npx vite build --config vite.android.config.ts   # 构建 dist-android
 node scripts/android-sync.mjs                     # 同步到 android/app/src/main/assets/public
 cd android && JAVA_HOME=/opt/jdk21 ANDROID_HOME=/opt/android-sdk GRADLE_USER_HOME=/opt/gradle-home ./gradlew assembleDebug --offline
-cd .. && node mobile/smoke/drive.mjs              # 其余：native-http / model-config / shell / editor / patch-field / review / layout-fit
+cd .. && node mobile/smoke/drive.mjs              # 其余：native-http / model-config / shell / editor / patch-field / review / device-files / layout-fit
 ```
 
 > 本环境 `pnpm run` 会因 `package.json` 与未更新的 `pnpm-lock.yaml` 不一致而自动触发 `pnpm install`，**不要**用 `pnpm run` 跑 Android 脚本；用 `npx` / `node` 直接调用（或先在有正常网络的环境执行一次 `pnpm install` 生成锁文件）。

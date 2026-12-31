@@ -1,4 +1,5 @@
 // 内存虚拟文件系统，用于在 Android WebView 中模拟 Node 文件系统语义，并持久化到 IndexedDB
+import { mirrorDeviceDelete, mirrorDeviceMkdir, mirrorDeviceRename, mirrorDeviceWrite } from './device-out'
 
 export type VfsKind = 'file' | 'dir' | 'symlink'
 
@@ -225,6 +226,7 @@ export function vfsMkdir(p: string, recursive = false, mode = DEFAULT_DIR_MODE):
   mEntries.set(target, { kind: 'dir', mtimeMs: now(), ctimeMs: now(), mode, ino: makeIno() })
   markDirty(target)
   touchDir(parent)
+  mirrorDeviceMkdir(target)
 }
 
 export function vfsWriteFile(p: string, data: Uint8Array, options: { append?: boolean; mode?: number } = {}): void {
@@ -248,6 +250,7 @@ export function vfsWriteFile(p: string, data: Uint8Array, options: { append?: bo
   })
   markDirty(target)
   touchDir(parent)
+  mirrorDeviceWrite(target, merged)
 }
 
 export function vfsReadFile(p: string): Uint8Array {
@@ -267,6 +270,7 @@ export function vfsUnlink(p: string): void {
   mEntries.delete(target)
   mPending.set(target, null)
   touchDir(dirnameOf(target))
+  mirrorDeviceDelete(target)
 }
 
 export function vfsRmdir(p: string): void {
@@ -283,6 +287,7 @@ export function vfsRmdir(p: string): void {
   mEntries.delete(target)
   mPending.set(target, null)
   touchDir(dirnameOf(target))
+  mirrorDeviceDelete(target)
 }
 
 export function vfsRm(p: string, recursive = false): void {
@@ -304,6 +309,7 @@ export function vfsRm(p: string, recursive = false): void {
   mEntries.delete(target)
   mPending.set(target, null)
   touchDir(dirnameOf(target))
+  mirrorDeviceDelete(target)
 }
 
 export function vfsReaddir(p: string): Array<{ name: string; isDir: boolean; isFile: boolean; isSymlink: boolean }> {
@@ -340,6 +346,7 @@ export function vfsRename(from: string, to: string): void {
   }
   touchDir(dirnameOf(src))
   touchDir(dirnameOf(dst))
+  mirrorDeviceRename(src, dst)
 }
 
 export function vfsLstat(p: string): VfsStat {
