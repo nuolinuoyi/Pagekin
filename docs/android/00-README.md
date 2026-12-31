@@ -16,6 +16,7 @@
 | [`07-test-report.md`](07-test-report.md) | 测试环境、构建验证、自动化冒烟结果、未执行项目 | 5 |
 | [`08-known-issues.md`](08-known-issues.md) | 已知问题与限制（环境、功能缺口、数据安全、向量、构建、UI） | 5–6 |
 | [`09-build-guide.md`](09-build-guide.md) | 构建与测试命令、环境要求、代码结构速查 | 5–6 |
+| [`10-handoff.md`](10-handoff.md) | **会话交接文档**：现状、约束、环境与命令、架构、修复历史、测试、窄屏策略、处理流程、待办、新会话开场清单 | 交接 |
 | [`_raw/`](_raw/) | 三份原始审计全文（子代理产出） | 1 |
 | [`evidence/`](evidence/) | 手机尺寸仿真测试截图（25 张） | 5 |
 
@@ -31,7 +32,7 @@
 npx vite build --config vite.android.config.ts   # 构建 dist-android
 node scripts/android-sync.mjs                     # 同步到 android/app/src/main/assets/public
 cd android && JAVA_HOME=/opt/jdk21 ANDROID_HOME=/opt/android-sdk GRADLE_USER_HOME=/opt/gradle-home ./gradlew assembleDebug --offline
-cd .. && node mobile/smoke/drive.mjs              # 其余：native-http / model-config / shell / editor
+cd .. && node mobile/smoke/drive.mjs              # 其余：native-http / model-config / shell / editor / patch-field / review / layout-fit
 ```
 
 > 本环境 `pnpm run` 会因 `package.json` 与未更新的 `pnpm-lock.yaml` 不一致而自动触发 `pnpm install`，**不要**用 `pnpm run` 跑 Android 脚本；用 `npx` / `node` 直接调用（或先在有正常网络的环境执行一次 `pnpm install` 生成锁文件）。
