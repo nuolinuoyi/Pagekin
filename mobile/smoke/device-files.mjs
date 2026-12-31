@@ -38,7 +38,12 @@ const installMock = initialGranted => {
       ['/storage/emulated/0/Download/参考.txt', '山雾散去的清晨，她带着旧地图走进车站。\n\n这是手机上的一篇参考文档。'],
       ['/storage/emulated/0/Documents/旧稿.md', '# 旧稿\n旧稿内容'],
     ]),
-    dirs: ['/storage/emulated/0/Download', '/storage/emulated/0/Documents'],
+    dirs: [
+      '/storage/emulated/0/Download',
+      '/storage/emulated/0/Documents',
+      ...['Alarms', 'Android', 'Audiobooks', 'Browser', 'ColorOS', 'DCIM', 'Movies', 'Music', 'Notifications', 'Pictures', 'Podcasts', 'Recordings', 'Ringtones']
+        .map(name => `/storage/emulated/0/${name}`),
+    ],
     writes: [],
     reads: [],
     calls: [],
@@ -91,6 +96,20 @@ const installMock = initialGranted => {
 await context.addInitScript(installMock, true)
 
 const page = await context.newPage()
+const cdp = await context.newCDPSession(page)
+const swipeList = async (locator) => {
+  const box = await locator.boundingBox()
+  if (!box) return
+  const x = Math.round(box.x + box.width / 2)
+  const y0 = Math.round(box.y + box.height * 0.8)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y0 }] })
+  for (let i = 1; i <= 6; i += 1) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y0 - i * 30 }] })
+    await page.waitForTimeout(20)
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await page.waitForTimeout(500)
+}
 const logs = []
 page.on('console', message => { if (message.type() === 'error') logs.push(`[${message.type()}] ${message.text()}`) })
 page.on('pageerror', error => logs.push(`[pageerror] ${error.message}`))
@@ -110,6 +129,12 @@ try {
   await page.locator('.pi-input').first().fill(bookName)
   await page.getByText('选择', { exact: false }).first().click({ timeout: 8000 })
   await page.waitForTimeout(700)
+
+  // 弹窗里的目录列表要能用手指滑动（Radix 滚动锁会拦截外部 touchmove）
+  await swipeList(page.locator(`${PICKER} ul`))
+  const pickerScrollTop = await page.evaluate(() => document.querySelector('.pagekin-picker ul').scrollTop)
+  check('弹窗内的目录列表可上下滑动', pickerScrollTop > 0, `scrollTop=${pickerScrollTop}`)
+
   await page.getByText('选择此目录', { exact: false }).first().click({ timeout: 8000 })
   await page.waitForTimeout(500)
   await page.getByText('创建作品', { exact: false }).first().click({ timeout: 8000 })

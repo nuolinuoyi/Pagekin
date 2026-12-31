@@ -64,6 +64,7 @@
 22. 选择器默认还是应用目录、导入的文档会在应用内 `/storage/imports/` 留副本（删掉资料后副本还在）→ 选择器默认手机存储并去掉「应用目录」入口；覆盖 `dialog:select-knowledge-files` 与 `fs:grant-read-file`，手机文件直接用 `PagekinFs` 读出、不再复制；启动时清理 `/storage/imports`。
 23. 包体 64.9 MB（字体 92 MB）与设置里的字体选项 → 全部字体子集化（GB2312 汉字 + 标点 + 拉丁 + 假名）并转 woff2，`public/fonts` 92 MB → 8.2 MB，APK → 15.6 MB；删除设置里的「界面字体 / 写作字体」两项（固定默认字体）。
 24. 手机知识库页左右两栏挤压（原文每行只剩 4 个字）→ 620px 以下改为单栏：先看资料列表 + 查找，点开资料后原文区整屏显示，带「返回资料列表」；命令面板隐藏键盘快捷键提示。
+25. 手机选择器「选择项目保存位置」能点不能滑 → Radix Dialog 的滚动锁拦了弹窗外的 `touchmove`，遮罩的 `touchstart` 又截断了冒泡；`dir-picker.ts` 在遮罩捕获阶段自行处理拖拽滚动 + 松手惯性，并在 `device-files.mjs` 加触摸上滑回归。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -73,7 +74,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,431 字节**，SHA-256 `fb599e36d6ac737223d67575b3efc6bf4c337ffebf5e7a4307f9e303fb2d702a`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,769 字节**，SHA-256 `6e92d0576d8e6835f5950ddd7f937d0766261f39db53c8a3f17be6061a6da212`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（38 张截图）+ `07-test-report.md` 中的断言结果。
 

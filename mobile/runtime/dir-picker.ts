@@ -49,6 +49,59 @@ function ensureStyle(): void {
   document.head.appendChild(style)
 }
 
+// 弹窗打开时 Radix 的滚动锁会拦截外部 touchmove，遮罩上的 touchstart 又会 stopPropagation；
+// 监听绑在遮罩的捕获阶段，手动驱动列表滚动并带惯性
+function bindTouchScroll(list: HTMLUListElement, host: HTMLElement): void {
+  let startY = 0
+  let startTop = 0
+  let lastY = 0
+  let lastTime = 0
+  let velocity = 0
+  let frame = 0
+  let dragging = false
+  const stopMomentum = (): void => {
+    if (frame) window.cancelAnimationFrame(frame)
+    frame = 0
+  }
+  host.addEventListener('touchstart', (event) => {
+    if (event.touches.length !== 1 || !list.contains(event.target as Node)) return
+    stopMomentum()
+    dragging = true
+    startY = lastY = event.touches[0].clientY
+    startTop = list.scrollTop
+    lastTime = performance.now()
+    velocity = 0
+  }, { passive: true, capture: true })
+  host.addEventListener('touchmove', (event) => {
+    if (!dragging || event.touches.length !== 1) return
+    const y = event.touches[0].clientY
+    const now = performance.now()
+    if (Math.abs(y - startY) > 4 && event.cancelable) event.preventDefault()
+    const dt = now - lastTime
+    if (dt > 0) velocity = (lastY - y) / dt
+    lastY = y
+    lastTime = now
+    list.scrollTop = startTop + (startY - y)
+  }, { passive: false, capture: true })
+  const finish = (): void => {
+    if (!dragging) return
+    dragging = false
+    let speed = velocity
+    const step = (): void => {
+      if (Math.abs(speed) < 0.05) {
+        frame = 0
+        return
+      }
+      list.scrollTop += speed * 16
+      speed *= 0.94
+      frame = window.requestAnimationFrame(step)
+    }
+    if (Math.abs(speed) > 0.2) frame = window.requestAnimationFrame(step)
+  }
+  host.addEventListener('touchend', finish, { passive: true, capture: true })
+  host.addEventListener('touchcancel', finish, { passive: true, capture: true })
+}
+
 function deviceParent(path: string, root: string): string {
   if (path === root) return root
   const index = path.lastIndexOf('/')
@@ -113,6 +166,7 @@ export function showPicker(options: PickerOptions): Promise<string[] | null> {
     panel.appendChild(footer)
     mask.appendChild(panel)
     document.body.appendChild(mask)
+    bindTouchScroll(panel.querySelector('ul') as HTMLUListElement, mask)
 
     const extra = panel.querySelector('.pk-extra') as HTMLDivElement
     const note = panel.querySelector('.pk-note') as HTMLDivElement
