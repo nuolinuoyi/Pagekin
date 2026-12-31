@@ -18,6 +18,7 @@ html.pagekin-android { -webkit-tap-highlight-color: transparent; }
 html.pagekin-android .stage-shell {
   height: 100dvh;
   padding-top: var(--pk-safe-top);
+  padding-bottom: var(--pk-safe-bottom);
   box-sizing: border-box;
 }
 
@@ -58,26 +59,29 @@ html.pagekin-android .stage-topbar kbd { display: none !important; }
 
   #pk-menu-btn {
     position: fixed;
-    left: 14px;
-    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    left: 8px;
+    top: calc(var(--pk-safe-top) + 4px);
     z-index: 60;
-    width: 50px;
-    height: 50px;
+    width: 38px;
+    height: 38px;
     border-radius: 50%;
     border: 1px solid var(--rule, rgba(0, 0, 0, .14));
     background: var(--surface, #fff);
     color: var(--ink, #1f2328);
-    font-size: 20px;
+    font-size: 18px;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, .2);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
   }
+
+  /* 左上角目录按钮占据顶栏左端，避免遮挡作品名 */
+  html.pk-has-spine .stage-topbar { padding-left: 52px; }
 
   #pk-save-btn {
     position: fixed;
     right: 14px;
-    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(18px + var(--pk-safe-bottom));
     z-index: 60;
     min-width: 72px;
     height: 50px;

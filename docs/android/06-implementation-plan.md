@@ -53,6 +53,9 @@
 11. `fsp.opendir` 返回的条目不可用于 `for await` 的场景 → 已确认 `DirHandleLike` 可异步迭代。
 12. `:memory:` 数据库被写入 VFS 并在下一次打开时复用 → 内存库不再持久化。
 13. 原生桥 abort 时 Promise 悬挂 → 补 `AbortError` 拒绝/流错误。
+14. 底部“保存 / 下一步”按钮被系统手势导航区吃掉（点了触发返回）→ `adjustMarginsForEdgeToEdge: "auto"` + `.stage-shell` 底部内边距。
+15. 左下角悬浮 ☰ 遮住底部操作栏 → 移到左上角，顶栏预留左边距。
+16. 手机无 Ctrl+S、设定页无法自动保存 → 每 3 秒自动保存（编辑器派发 Ctrl+S，其它页面点“保存”按钮），切后台也会保存；IME 组合输入与弹窗打开时跳过。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -62,7 +65,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,799 字节**，SHA-256 `687551ab8b85a17dff9918062b8b36e7ecf6d52f66b52fa60d7bf9ba4b9a088f`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,802 字节**，SHA-256 `4421e2f90894610bc958eba4065b56f4250059da0e21e3837fbfc248533fd8b7`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（22 张截图）+ `07-test-report.md` 中的断言结果。
 

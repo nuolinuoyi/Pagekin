@@ -88,6 +88,21 @@ try {
     await shot('04-after-create')
     const created = await bodyText()
     check('新建作品并进入设定向导', created.includes(bookName) && created.includes('设定'), created.split('\n').slice(0, 3).join(' / '))
+    const bio = page.locator('textarea').first()
+    if (await bio.count()) {
+      await bio.fill('穿越前是个高中生，穿越后变成了粉毛小萝莉')
+      let setupSaved = false
+      for (let i = 0; i < 40; i += 1) {
+        const state = await page.evaluate(() => {
+          const saved = document.querySelector('.stage-saved')
+          return saved ? { dirty: saved.getAttribute('data-dirty'), text: (saved.textContent || '').trim() } : null
+        })
+        if (state && state.dirty !== 'true' && state.text.includes('已保存')) { setupSaved = true; break }
+        await page.waitForTimeout(200)
+      }
+      check('设定页填写后自动保存', setupSaved)
+      await shot('04b-setup-autosaved')
+    }
   }
 
   if (step.includes('all') || step.includes('edit')) {
@@ -101,17 +116,24 @@ try {
     check('正文页进入 CodeMirror 编辑器', (await editor.count()) > 0)
     await editor.click()
     await page.keyboard.type(proseText)
-    await page.waitForTimeout(1200)
     await shot('07-typed')
-    const dirty = await bodyText()
-    check('编辑后出现未保存状态', dirty.includes('未保存') || dirty.includes('有未保存'), dirty.split('\n').slice(0, 3).join(' / '))
     const saveButton = page.locator('#pk-save-btn')
     check('编辑器提供触屏保存按钮', (await saveButton.isVisible()))
-    await saveButton.click()
-    await page.waitForTimeout(2500)
+    let autoSaved = false
+    for (let i = 0; i < 40; i += 1) {
+      const state = await page.evaluate(() => {
+        const saved = document.querySelector('.stage-saved')
+        return saved ? { dirty: saved.getAttribute('data-dirty'), text: (saved.textContent || '').trim() } : null
+      })
+      if (state && state.dirty !== 'true' && state.text.includes('已保存')) { autoSaved = true; break }
+      await page.waitForTimeout(200)
+    }
+    check('未点保存时编辑内容在数秒内自动保存', autoSaved)
     await shot('08-saved')
+    await saveButton.click()
+    await page.waitForTimeout(1200)
     const saved = await bodyText()
-    check('点击保存后进入已保存状态', saved.includes('已保存') && !saved.includes('未保存的修改'), saved.split('\n').slice(0, 3).join(' / '))
+    check('点击保存后仍为已保存状态', saved.includes('已保存') && !saved.includes('未保存的修改'), saved.split('\n').slice(0, 3).join(' / '))
     const dbInfo = await page.evaluate(name => {
       try {
         const dir = `/storage/projects/${name}/.ai-novel`

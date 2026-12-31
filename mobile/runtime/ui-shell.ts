@@ -40,6 +40,7 @@ function ensureMenuButton(): void {
   const sync = (): void => {
     const hasSpine = !!document.querySelector('.stage-spine')
     button.style.display = hasSpine ? 'flex' : 'none'
+    mHtml.classList.toggle('pk-has-spine', hasSpine)
   }
   sync()
   const observer = new MutationObserver(() => sync())
@@ -75,14 +76,24 @@ function ensureSaveButton(): void {
   }).observe(document.body, { childList: true, subtree: true })
 }
 
+function findVisibleEditor(): Element | undefined {
+  const editors = document.querySelectorAll('.stage-shell .cm-content')
+  for (const editor of editors) {
+    const rect = editor.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) return editor
+  }
+  return editors[0]
+}
+
 function dispatchEditorSave(): void {
-  const content = document.querySelector('.stage-shell .cm-content')
+  const content = findVisibleEditor()
   if (!content) return
   const init = { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true, keyCode: 83, which: 83 }
   content.dispatchEvent(new KeyboardEvent('keydown', init as unknown as KeyboardEventInit))
 }
 
-function closePickerIfOpen(): boolean {  const mask = document.querySelector('.pagekin-picker-mask') as HTMLElement | null
+function closePickerIfOpen(): boolean {
+  const mask = document.querySelector('.pagekin-picker-mask') as HTMLElement | null
   if (!mask) return false
   const cancel = [...mask.querySelectorAll('button')].find(item => item.textContent === '取消') as HTMLButtonElement | undefined
   if (cancel) cancel.click()
@@ -117,6 +128,55 @@ function installSpineAutoClose(): void {
   }, true)
 }
 
+let mComposing = false
+
+/** 顶栏或页面有未保存标记时返回 true */
+function hasUnsavedState(): boolean {
+  if (document.querySelector('.stage-saved[data-dirty="true"], .stage-kb-dirty')) return true
+  const statuses = document.querySelectorAll<HTMLElement>('[role="status"]')
+  for (const status of statuses) {
+    if ((status.textContent ?? '').trim() === '未保存') return true
+  }
+  return false
+}
+
+function findSaveButton(): HTMLButtonElement | undefined {
+  const buttons = document.querySelectorAll<HTMLButtonElement>('button')
+  for (const button of buttons) {
+    if (button.disabled) continue
+    const label = (button.innerText || '').replace(/\s+/g, '')
+    if (!/^(保存|Save)(CtrlS|⌘S)?$/i.test(label)) continue
+    const rect = button.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0) continue
+    return button
+  }
+  return undefined
+}
+
+/** 页面有未保存内容时触发保存：编辑器走 Ctrl+S，其余页面点“保存”按钮 */
+function attemptAutoSave(): void {
+  if (mComposing) return
+  if (!hasUnsavedState()) return
+  if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"]')) return
+  if (findVisibleEditor()) {
+    dispatchEditorSave()
+    return
+  }
+  const button = findSaveButton()
+  if (button) button.click()
+}
+
+/** 定时与切后台时自动保存，避免手机上没有 Ctrl+S 导致内容丢失 */
+function installAutoSave(): void {
+  document.addEventListener('compositionstart', () => { mComposing = true }, true)
+  document.addEventListener('compositionend', () => { mComposing = false }, true)
+  window.setInterval(attemptAutoSave, 3000)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') attemptAutoSave()
+  })
+  window.addEventListener('pagehide', attemptAutoSave)
+}
+
 function installKeyboardSync(): void {
   const viewport = window.visualViewport
   if (!viewport) return
@@ -138,5 +198,6 @@ export function installUiShell(): void {
   ensureSaveButton()
   installBackHandler()
   installSpineAutoClose()
+  installAutoSave()
   installKeyboardSync()
 }

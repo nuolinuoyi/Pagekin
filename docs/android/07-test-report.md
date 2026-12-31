@@ -2,7 +2,7 @@
 
 - 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
 - 测试日期：2026-12-31
-- 结论：**自动化冒烟 5 组 40 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+- 结论：**自动化冒烟 5 组 42 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,799 字节**，SHA-256 `687551ab8b85a17dff9918062b8b36e7ecf6d52f66b52fa60d7bf9ba4b9a088f` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**65,415,802 字节**，SHA-256 `4421e2f90894610bc958eba4065b56f4250059da0e21e3837fbfc248533fd8b7` |
 | APK 内容抽查 | `unzip -l app-debug.apk` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -34,10 +34,10 @@
 
 | 脚本 | 目的 | 断言数 | 结果 |
 | --- | --- | --- | --- |
-| `mobile/smoke/drive.mjs` | 启动 → 新建作品 → 正文 → 输入中文 → 触屏保存 → 数据库落盘 → 取 `project.db` 用 `sqlite3` 校验 → 页面重载 → 书架仍在 → 重新打开 → 正文恢复 | 11 | **11/11 通过** |
+| `mobile/smoke/drive.mjs` | 启动 → 新建作品 → 设定页输入（等待自动保存）→ 正文 → 输入中文 → 等待自动保存 → 触屏保存 → 数据库落盘 → 取 `project.db` 用 `sqlite3` 校验 → 页面重载 → 书架仍在 → 重新打开 → 正文恢复 | 12 | **12/12 通过** |
 | `mobile/smoke/native-http.mjs` | 注入 mock `window.PagekinHttp`，验证 JS 侧协议：普通响应/头部、请求头与正文、SSE 多块、网络错误、abort（AbortError）、同源不经过桥 | 7 | **7/7 通过** |
 | `mobile/smoke/model-config.mjs` | 内置 mock OpenAI 兼容服务器：设置页 → 添加模型 → 保存配置 → `models.json` 写入并显示已连通 | 5 | **5/5 通过** |
-| `mobile/smoke/shell.mjs` | 目录选择面板、抽屉打开/收起、点击导航自动收起、返回键逐级关闭（picker → dialog → 抽屉 → 交还系统）、添加模型表单 | 11 | **11/11 通过** |
+| `mobile/smoke/shell.mjs` | 目录选择面板、抽屉打开/收起、点击导航自动收起、返回键逐级关闭（picker → dialog → 抽屉 → 交还系统）、目录按钮位于左上角、添加模型表单 | 12 | **12/12 通过** |
 | `mobile/smoke/editor.mjs` | CodeMirror：中文输入、Ctrl+Z 撤销、重做、全选替换、约 2 万字长文本输入与保存（2 万字→17,008 字） | 6 | **6/6 通过** |
 
 ### 3.1 关键观测（来自脚本输出）

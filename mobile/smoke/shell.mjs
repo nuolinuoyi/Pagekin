@@ -68,6 +68,8 @@ try {
 
   // 抽屉：打开 → 返回键关闭
   check('移动端显示目录按钮', await page.locator('#pk-menu-btn').isVisible())
+  const menuBox = await page.locator('#pk-menu-btn').boundingBox()
+  check('目录按钮位于左上角', !!menuBox && menuBox.x < 60 && menuBox.y < 120, JSON.stringify(menuBox))
   await page.locator('#pk-menu-btn').click()
   await page.waitForTimeout(500)
   check('点击目录按钮打开抽屉', await hasClass())

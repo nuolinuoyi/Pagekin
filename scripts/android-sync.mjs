@@ -15,3 +15,8 @@ fs.rmSync(target, { recursive: true, force: true })
 fs.mkdirSync(path.dirname(target), { recursive: true })
 fs.cpSync(source, target, { recursive: true })
 console.log(`已同步到 ${path.relative(root, target)}`)
+
+const configSource = path.join(root, 'capacitor.config.json')
+const configTarget = path.join(root, 'android', 'app', 'src', 'main', 'assets', 'capacitor.config.json')
+fs.copyFileSync(configSource, configTarget)
+console.log(`已同步 ${path.relative(root, configTarget)}`)

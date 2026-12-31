@@ -13,7 +13,7 @@
 | 6 | 故事架构（角色、世界观） | `stage/architecture` | LLM 请求 | 可用 | 原渲染层 + 原生 HTTP 桥 | 已迁移·待真机验证 | 仅页面渲染抽样，无完整 AI 流程 |
 | 7 | 章节蓝图 | `stage/blueprint` | LLM、SQLite | 可用 | 原代码 + shim | 已迁移·待真机验证 | 构建通过，未完整回归 |
 | 8 | 正文写作（CodeMirror 6 编辑器） | `src/components/editor/CodeMirrorEditor.tsx`、`stage/chapter` | CodeMirror 6、`fs`、`SQLite` | 可用 | 原渲染层，`mobile.css` 调整字号/内边距/键盘 | 已迁移·已验证 | `drive.mjs`：起笔→输入中文→保存→重载恢复；`editor.mjs`：撤销/重做/全选替换/2 万字长文本 |
-| 9 | 正文保存 / 自动保存 | `use-draft-actions`、`Ctrl+S` | 同步 IPC | 部分 | 复用原保存逻辑；移动端因无快捷键增加 `#pk-save-btn`（派发 Ctrl+S） | 部分 | 已迁移·已验证：保存按钮触发保存并显示“已保存”；**未实现**离开时/定时自动保存 |
+| 9 | 正文保存 / 自动保存 | `use-draft-actions`、`Ctrl+S` | 同步 IPC | 可用 | 复用原保存逻辑；触屏 `#pk-save-btn`（派发 Ctrl+S）；`ui-shell.ts` 每 3 秒自动触发保存（编辑器 Ctrl+S / 设定页点“保存”），切后台再试一次，IME 组合输入时跳过 | 已迁移·已验证 | `drive.mjs`：设定页与编辑器未点保存即自动变“已保存”；`editor.mjs`、`drive.mjs` 手动保存通过 |
 | 10 | 版本 / 草稿版本切换 / 版本历史 | `VersionSwitcher`、`db:draft-*` | SQLite | 可用 | 原代码 + sql.js | 已迁移·待真机验证 | 通道已注册；《版本历史》页面未单独回归 |
 | 11 | 审稿 / 修稿 / 定稿 | `stage/chapter`、`review-*` | LLM + SQLite | 可用 | 原代码 + 原生 HTTP | 已迁移·待真机验证 | 未在 mock 模型下完整跑审稿流程 |
 | 12 | 剧情与伏笔 | `stage/plot` | SQLite | 可用 | 原代码 | 已迁移·待真机验证 | 构建通过，未回归 |

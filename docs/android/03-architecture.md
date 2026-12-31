@@ -147,7 +147,7 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 
 | 桌面端问题 | Android 端处理 |
 | --- | --- |
-| 276px 固定侧栏挤压内容 | `mobile.css` 在 ≤900px 把 `.stage-spine` 变成抽屉（fixed + 平移），注入左下角 `☰` 按钮与遮罩；关闭抽屉后内容区 100% 宽度 |
+| 276px 固定侧栏挤压内容 | `mobile.css` 在 ≤900px 把 `.stage-spine` 变成抽屉（fixed + 平移），注入左上角 `☰` 按钮与遮罩；关闭抽屉后内容区 100% 宽度 |
 | 右侧 RunSheet 固定 380px | ≤900px 时 `position:absolute; inset:0` 全宽覆盖，不再是固定宽栏 |
 | 顶栏 46px、含窗口最小化/关闭按钮与 `Ctrl+K` 提示 | 隐藏 `.stage-window-controls`、隐藏快捷键提示、隐藏面包屑，搜索框自适应 |
 | CodeMirror 40px 内边距、800px 居中 | 单元格左右内边距 16px，字号 16px（避免 iOS/Android 自动缩放） |
@@ -157,6 +157,9 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 | 返回键直接退出 | `MainActivity.onBackPressed` → `window.__pagekinHandleBack()`：依次关闭选择面板 → 抽屉 → 打开的对话框/浮层，都没有才退出 |
 | 目录选择依赖 Electron 原生对话框 | `dialog.showOpenDialog` shim → `dir-picker.ts` 底部面板（支持上一级、进入子目录、新建文件夹），原 `dialog:select-folder` 的授权逻辑继续生效 |
 | 自动更新 | `update:*` 通道返回 `idle` + 明确错误码（由 APK 安装更新），界面不报错 |
+| 底部按钮压到系统手势区 | `capacitor.config.json` 设 `android.adjustMarginsForEdgeToEdge: "auto"`，Android 15 强制 edge-to-edge 时由 Capacitor 按系统栏 Insets 给 WebView 加外边距；`.stage-shell` 另加 `padding-bottom: var(--pk-safe-bottom)` 兜底（Android WebView 的 `env(safe-area-inset-*)` 通常为 0，不能只靠 CSS） |
+| 手机无 `Ctrl+S`、内容容易丢 | `ui-shell.ts` 每 3 秒检查 `.stage-saved[data-dirty]` 等“未保存”标记：编辑器派发 Ctrl+S，其它页面点“保存”按钮；IME 组合输入、打开对话框时跳过；切后台（`visibilitychange`）再试一次 |
+| 左下角悬浮 ☰ 会压住底部操作栏 | ☰ 移到左上角（`top: calc(var(--pk-safe-top) + 4px); left: 8px`），`html.pk-has-spine .stage-topbar` 预留 52px 左边距，避免盖住作品名 |
 
 ## 6. 离线与缓存
 
