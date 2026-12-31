@@ -60,7 +60,10 @@
 18. 「AI 微调」预览的「采用修改」按钮在折叠线以下点不到 → 窄屏所有 `.pi-popover` 改为底部抽屉（贴底、遮罩、不超出可见区）；操作栏吸底常驻；锚点计算在窄屏改用 `visualViewport` 并跳过抽屉定位；`--pk-vv-*` 变量让对话框/抽屉/提示条跟随键盘收缩；返回键优先关闭气泡/菜单（向顶层浮层派发 Esc）；对话框、侧栏面板、菜单、提示条补安全区与 44px 触控高度。
 19. 「AI 审稿」的审稿报告面板在手机上把正文挤成窄条、面板右侧被裁掉 → 正文页 `.stage-ch-sheet-slot` 在窄屏改为全屏浮层（`:empty` 不拦截点击），批注面板同样铺满；审稿报告全宽可读、底栏可见。
 20. 顶栏拥挤（作品名被截成「镜…」）、正文/设定/架构页留白过大、浮动保存按钮压住审稿报告 → 顶栏隐藏重复品牌标、搜索收成图标、运行胶囊只留图标；页面标题降一档、去掉正文页桌面留白；浮层打开时隐藏保存按钮并把提示条上移；架构页操作按钮可换行；新增 390 与 360 两档布局巡检脚本。
-21. 文件选择器只能看到 `/storage/projects`，无法访问手机上的其他路径，无法导入手机里的文档、也无法把导出文件写到手机目录 → 新增原生文件桥 `NativeFsBridge`（`PagekinFs`，需 `MANAGE_EXTERNAL_STORAGE`/旧版存储权限）+ `device-fs.ts`/`device-out.ts`；选择面板支持「手机存储 ↔ 应用目录」切换、文件选择/多选、文件名输入（保存）、授权提示；导入文件复制进 VFS，导出目录挂载为 `/storage/device-out/<名字>` 并在 VFS 写入时同步落盘真实存储；新增 `device-files.mjs` 冒烟。
+21. 文件选择器只能看到 `/storage/projects`，无法访问手机上的其他路径，无法导入手机里的文档、也无法把导出文件写到手机目录 → 新增原生文件桥 `NativeFsBridge`（`PagekinFs`，需 `MANAGE_EXTERNAL_STORAGE`/旧版存储权限）+ `device-fs.ts`/`device-out.ts`；选择面板支持文件选择/多选、文件名输入（保存）、授权提示；导出目录挂载为 `/storage/device-out/<名字>` 并在 VFS 写入时同步落盘真实存储；新增 `device-files.mjs` 冒烟。
+22. 选择器默认还是应用目录、导入的文档会在应用内 `/storage/imports/` 留副本（删掉资料后副本还在）→ 选择器默认手机存储并去掉「应用目录」入口；覆盖 `dialog:select-knowledge-files` 与 `fs:grant-read-file`，手机文件直接用 `PagekinFs` 读出、不再复制；启动时清理 `/storage/imports`。
+23. 包体 64.9 MB（字体 92 MB）与设置里的字体选项 → 全部字体子集化（GB2312 汉字 + 标点 + 拉丁 + 假名）并转 woff2，`public/fonts` 92 MB → 8.2 MB，APK → 15.6 MB；删除设置里的「界面字体 / 写作字体」两项（固定默认字体）。
+24. 手机知识库页左右两栏挤压（原文每行只剩 4 个字）→ 620px 以下改为单栏：先看资料列表 + 查找，点开资料后原文区整屏显示，带「返回资料列表」；命令面板隐藏键盘快捷键提示。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -70,9 +73,9 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**65,416,233 字节**，SHA-256 `6302ad24bc08aecf5f48e73598c825b9e85d3a72f813de7f7a5e6b62114f6c75`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,431 字节**，SHA-256 `fb599e36d6ac737223d67575b3efc6bf4c337ffebf5e7a4307f9e303fb2d702a`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
-- 测试证据：`docs/android/evidence/`（25 张截图）+ `07-test-report.md` 中的断言结果。
+- 测试证据：`docs/android/evidence/`（38 张截图）+ `07-test-report.md` 中的断言结果。
 
 待完成 / 需人工确认：
 

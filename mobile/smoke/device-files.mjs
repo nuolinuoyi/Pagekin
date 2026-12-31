@@ -126,12 +126,10 @@ try {
   await page.getByText('导入创作资料').first().click({ timeout: 8000 })
   await page.waitForTimeout(800)
   check('打开导入文档选择面板', await page.locator(PICKER).isVisible())
-  check('选择面板出现「手机存储」入口', (await page.locator(`${PICKER} li`, { hasText: '手机存储' }).count()) > 0)
-  await shot('d01-picker-vfs')
+  check('选择面板默认就是手机存储', (await page.locator(`${PICKER} .pk-path`).innerText()).includes('/storage/emulated/0'))
+  await shot('d01-picker-device-root')
 
-  // 进入手机存储 → Download → 选文件
-  await page.locator(`${PICKER} li`, { hasText: '手机存储' }).first().click()
-  await page.waitForTimeout(500)
+  // 手机存储根目录 → Download → 选文件
   check('进入手机存储根目录', (await page.locator(`${PICKER} .pk-path`).innerText()).includes('/storage/emulated/0'))
   check('手机存储列出 Download 目录', (await page.locator(`${PICKER} li`, { hasText: 'Download' }).count()) > 0)
   await page.locator(`${PICKER} li`, { hasText: 'Download' }).first().click()
@@ -156,23 +154,44 @@ try {
   check('导入的手机文档出现在知识库列表', imported)
   await shot('d03-imported')
 
-  const importedPath = await page.evaluate(async () => {
-    const debug = window.__pagekinDebug
-    const batches = debug.list('/storage/imports')
-    if (!Array.isArray(batches) || batches.length === 0) return null
-    const entries = debug.list(`/storage/imports/${batches[0].name}`)
-    return entries && entries.length ? `/storage/imports/${batches[0].name}/${entries[0].name}` : null
+  // 导入后应用内不保留副本
+  const importsDirExists = await page.evaluate(() => window.__pagekinDebug.exists('/storage/imports'))
+  check('导入后应用内不保留副本', importsDirExists === false)
+  const listedFiles = await page.evaluate(() => [...window.__mockDevice.files.keys()])
+  check('手机上的原文件仍原样保留', listedFiles.includes('/storage/emulated/0/Download/参考.txt'))
+
+  // 关闭导入后自动打开的运行面板
+  const sheetClose = page.locator('.pi-sheet-head button').first()
+  if (await sheetClose.count()) { await sheetClose.click(); await page.waitForTimeout(500) }
+  await shot('d03b-kb-list')
+
+  // 手机窄屏：点开资料后原文区单栏铺满，可返回列表
+  await page.locator('.stage-kb-doc', { hasText: '参考' }).first().click()
+  await page.waitForTimeout(900)
+  const readerLayout = await page.evaluate(() => {
+    const reader = document.querySelector('.stage-kb-reader')
+    const docs = document.querySelector('.stage-kb-docs')
+    if (!reader || !docs) return null
+    return {
+      readerWidth: Math.round(reader.getBoundingClientRect().width),
+      docsHidden: getComputedStyle(docs).display === 'none',
+      backVisible: getComputedStyle(document.querySelector('.stage-kb-backrow')).display !== 'none',
+    }
   })
-  const importedText = importedPath ? await page.evaluate(p => window.__pagekinDebug.readFile(p), importedPath) : ''
-  check('导入文件已复制进 VFS 且内容一致', Boolean(importedPath) && importedText.includes('山雾散去的清晨'), importedPath || 'none')
+  check('手机窄屏资料原文单栏铺满', Boolean(readerLayout && readerLayout.docsHidden && readerLayout.readerWidth > 340), JSON.stringify(readerLayout))
+  check('资料原文页显示返回按钮', Boolean(readerLayout && readerLayout.backVisible))
+  await shot('d04-kb-reader')
+  await page.locator('.stage-kb-backrow button').click()
+  await page.waitForTimeout(600)
+  const backToList = await page.evaluate(() => getComputedStyle(document.querySelector('.stage-kb-docs')).display !== 'none')
+  check('返回资料列表', backToList)
 
   // 导出：授权目录并写入真实存储
   await page.locator(`${PICKER}`).count().catch(() => 0)
   const grantPromise = page.evaluate(() => window.__pagekinDebug.invoke('dialog:select-export-directory'))
   await page.waitForTimeout(500)
   check('打开导出目录选择面板', await page.locator(PICKER).isVisible())
-  await page.locator(`${PICKER} li`, { hasText: '手机存储' }).first().click()
-  await page.waitForTimeout(400)
+  check('导出目录选择面板默认在手机存储', (await page.locator(`${PICKER} .pk-path`).innerText()).includes('/storage/emulated/0'))
   await page.locator(`${PICKER} li`, { hasText: 'Download' }).first().click()
   await page.waitForTimeout(400)
   await page.locator(`${PICKER} button.pk-primary`).click()
@@ -194,8 +213,6 @@ try {
   await page2.waitForTimeout(2500)
   const pickerPromise = page2.evaluate(() => window.aiNovelAPI.invoke('dialog:select-knowledge-files'))
   await page2.waitForSelector('.pagekin-picker', { timeout: 15000 })
-  await page2.locator(`${PICKER} li`, { hasText: '手机存储' }).first().click()
-  await page2.waitForTimeout(500)
   const grantButton = page2.locator(`${PICKER} button.pk-grant`)
   check('未授权时显示授权按钮', await grantButton.isVisible())
   check('未授权时提示所有文件访问权限', (await page2.locator(`${PICKER} .pk-note`).innerText()).includes('所有文件访问权限'))

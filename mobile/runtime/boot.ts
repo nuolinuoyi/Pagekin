@@ -8,7 +8,7 @@ import * as nodeShims from './node-shims'
 import { initSqliteEngine, flushAllDatabases, BetterSqliteDatabase } from './sqlite'
 import { installNativeHttp } from './native-http'
 import * as pathShim from './path'
-import { flushVfs, initVfs, vfsExists, vfsMkdir, vfsReadFile, vfsReaddir, vfsWriteFile } from './vfs'
+import { flushVfs, initVfs, vfsExists, vfsMkdir, vfsReadFile, vfsReaddir, vfsRm, vfsWriteFile } from './vfs'
 
 export interface MobileBridge {
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
@@ -118,6 +118,7 @@ export function bootMobileMain(): Promise<void> {
     try {
       installNativeHttp()
       await initVfs()
+      if (vfsExists('/storage/imports')) vfsRm('/storage/imports', true)
       await initSqliteEngine()
       vfsMkdir('/home/pagekin/.config/ai-novel-writer', true)
       vfsMkdir('/tmp', true)

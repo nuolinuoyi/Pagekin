@@ -2,7 +2,7 @@ import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { Minus, Moon, Plus, Sun } from 'lucide-react'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { useLocaleStore } from '../../../stores/locale-store'
-import { FONT_OPTIONS, useThemeStore, type FontId } from '../../../stores/theme-store'
+import { useThemeStore } from '../../../stores/theme-store'
 import { useConfigSwitch } from '../../settings/use-config-switch'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
@@ -60,20 +60,11 @@ function ThemeChoice() {
   )
 }
 
-function FontSelect({ id, value, onChange }: { id: string; value: FontId; onChange: (font: FontId) => void }) {
-  const text = useLocaleStore(s => s.text)
-  return (
-    <select id={id} className="stage-select" value={value} onChange={event => onChange(event.target.value as FontId)}>
-      {FONT_OPTIONS.map(option => <option key={option.id} value={option.id}>{text(option.label, option.labelEn, option.labelJa)}</option>)}
-    </select>
-  )
-}
-
 export default function AppearanceSection() {
   const text = useLocaleStore(s => s.text)
   const interfaceLocale = useLocaleStore(s => s.interfaceLocale)
   const setLocale = useLocaleStore(s => s.setLocale)
-  const { zoom, zoomIn, zoomOut, zoomReset, uiFont, setUiFont, writingFont, setWritingFont } = useThemeStore()
+  const { zoom, zoomIn, zoomOut, zoomReset } = useThemeStore()
   const autoOpenNext = useConfigSwitch('autoOpenNextChapterAfterFinalize', false,
     reason => text(`自动打开下一章设置保存失败：${reason}`, `Could not save the open-next-chapter setting: ${reason}`, `次の章を自動で開く設定を保存できませんでした：${reason}`))
   const notifyInBackground = useConfigSwitch('backgroundStageNotifications', true,
@@ -81,9 +72,6 @@ export default function AppearanceSection() {
   const autoStateCheck = useConfigSwitch('blueprintStateCheckAfterFinalize', true,
     reason => text(`自动检查蓝图设置保存失败：${reason}`, `Could not save the automatic blueprint-check setting: ${reason}`, `ブループリント自動チェックの設定を保存できませんでした：${reason}`))
   const languageId = useId()
-  const uiFontId = useId()
-  const writingFontId = useId()
-  const writingFontFamily = FONT_OPTIONS.find(option => option.id === writingFont)?.family
   return (
     <div className="stage-set-rows">
       <Row title={text('主题', 'Theme', 'テーマ')} control={<ThemeChoice />} />
@@ -96,14 +84,6 @@ export default function AppearanceSection() {
             <option value="ja-JP">{JAPANESE_ENDONYM}</option>
           </select>
         )} />
-      <Row htmlFor={uiFontId} title={text('界面字体', 'Interface font', '画面のフォント')} desc={text('菜单、表单和列表使用的字体。', 'Used for menus, forms and lists.', 'メニュー、フォーム、一覧に使うフォントです。')}
-        control={<FontSelect id={uiFontId} value={uiFont} onChange={setUiFont} />} />
-      <Row htmlFor={writingFontId} title={text('写作字体', 'Writing font', '執筆用フォント')} desc={text('正文编辑区使用的字体。', 'Used in the manuscript editor.', '本文の編集欄に使うフォントです。')}
-        control={<FontSelect id={writingFontId} value={writingFont} onChange={setWritingFont} />}>
-        <p className="stage-set-font-sample" style={{ fontFamily: writingFontFamily }}>
-          {text('雨从傍晚开始就没有停过。林岚站在空荡的站台上。', 'The rain had not stopped since dusk. Lin Lan stood on the empty platform.', '夕暮れから雨は降りやまなかった。林嵐は誰もいないホームに立っていた。')}
-        </p>
-      </Row>
       <Row
         title={text('界面缩放', 'Zoom', '画面の拡大率')}
         desc={text(`也可以用 ${commandLabel('=')} 放大、${commandLabel('-')} 缩小、${commandLabel('0')} 还原。`, `Or press ${commandLabel('=')} to zoom in, ${commandLabel('-')} to zoom out, ${commandLabel('0')} to reset.`, `${commandLabel('=')}で拡大、${commandLabel('-')}で縮小、${commandLabel('0')}で元の倍率に戻せます。`)}

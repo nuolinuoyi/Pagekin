@@ -2,7 +2,7 @@
 
 - 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
 - 测试日期：2026-12-31
-- 结论：**自动化冒烟 9 组 83 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+- 结论：**自动化冒烟 9 组 88 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
 
@@ -22,8 +22,8 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**64,911,327 字节**，SHA-256 `5c53ec1bea448275058add90bec96807fd6155b598685e5de9cc16abeeb59077` |
-| APK 内容抽查 | `unzip -l app-debug.apk`；`aapt2 dump permissions` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex`（`classes4.dex` 含 `NativeFsBridge`）；权限含 `READ_EXTERNAL_STORAGE(maxSdk 32)`、`WRITE_EXTERNAL_STORAGE(maxSdk 29)`、`MANAGE_EXTERNAL_STORAGE` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,431 字节**（字体子集化前 64.9 MB），SHA-256 `fb599e36d6ac737223d67575b3efc6bf4c337ffebf5e7a4307f9e303fb2d702a` |
+| APK 内容抽查 | `unzip -l app-debug.apk`；`aapt2 dump permissions` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex`（`classes4.dex` 含 `NativeFsBridge`）；字体只有 8 个 woff2（`NotoSerifSC` 2.78 MB、`NotoSansSC` 2.04 MB、`LXGWWenKai` 1.66/1.63 MB、`Inter` 0.13/0.14 MB、`InstrumentSerif` 0.02 MB），无 `.ttf`；权限含 `READ_EXTERNAL_STORAGE(maxSdk 32)`、`WRITE_EXTERNAL_STORAGE(maxSdk 29)`、`MANAGE_EXTERNAL_STORAGE` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
 > 说明：本环境 `~/.gradle/init.gradle` 存在语法错误，使用 `GRADLE_USER_HOME=/opt/gradle-home` 规避；与仓库无关。`app-debug.apk` 未在真机安装验证。
@@ -41,7 +41,7 @@
 | `mobile/smoke/editor.mjs` | CodeMirror：中文输入、Ctrl+Z 撤销、重做、全选替换、约 2 万字长文本输入与保存（2 万字→17,008 字） | 6 | **6/6 通过** |
 | `mobile/smoke/patch-field.mjs` | 设定页「AI 微调」：mock SSE 模型返回 JSON → 弹层生成预览（字段级 diff）→ 采用修改写回；并把字段滚到屏幕中部后重开，校验底部抽屉不出屏、返回键关闭抽屉、「采用修改」完整在视口内且直接点按生效 | 9 | **9/9 通过** |
 | `mobile/smoke/review.mjs` | 本地 mock 模型返回结构化审稿 JSON → 正文页点「AI 审稿」→ 审稿报告面板打开；校验面板宽度等于视口、无横向溢出元素、浮动保存按钮已隐藏 | 4 | **4/4 通过** |
-| `mobile/smoke/device-files.mjs` | 注入 mock `window.PagekinFs`：知识库「导入创作资料」→ 选择面板出现「手机存储」→ 进入 `/storage/emulated/0/Download` → 选 `参考.txt` → 导入成功并复制进 VFS（内容一致）；`dialog:select-export-directory` 选手机目录 → 返回授权 → `fs:grant-write-file` 写文件 → mock 真实目录收到文件；未授权场景显示授权按钮与提示、授权后自动列出目录 | 16 | **16/16 通过** |
+| `mobile/smoke/device-files.mjs` | 注入 mock `window.PagekinFs`：知识库「导入创作资料」→ 选择面板**默认就在手机存储** `/storage/emulated/0` → 进 `Download` 选 `参考.txt` → 导入成功；确认应用内 `/storage/imports` 不存在（不落副本）、手机原文件仍在；点开资料原文区单栏铺满（390 宽）并可返回列表；`dialog:select-export-directory` 默认手机存储 → 选 `Download` → 返回授权 → `fs:grant-write-file` 写文件 → mock 真实目录收到文件；未授权场景显示授权按钮与提示、授权后自动列出目录 | 21 | **21/21 通过** |
 | `mobile/smoke/layout-fit.mjs` | 全页布局巡检（390×844 与 360×780 各跑一次）：书库、新建作品对话框、设定、目录抽屉、设置、设定/架构/蓝图/正文四个阶段、命令面板、章节更多菜单、长文本编辑器；逐页检查横向溢出、被裁切文本、过小可点区域、保存按钮压住其它控件 | 12 | **12/12 通过** |
 
 ### 3.1 关键观测（来自脚本输出）
@@ -56,6 +56,8 @@
 - 手机底部抽屉：设定页把「世界观」滚到屏幕中部再点「AI 微调」，气泡矩形 `{x:8, y:549, w:374, h:287}` 贴底且不出屏；「采用修改」按钮 `y=782, h=44` 完整落在 844 高的视口内，`elementFromPoint` 命中按钮本身，`touchscreen.tap` 直接触发写回；`window.__pagekinHandleBack()` 返回 `true` 并关闭抽屉。
 - 审稿报告面板：mock 审稿返回 1 条待核实 + 10 条检查通过；面板矩形 `{x:0, y:86, w:390, h:758}`，整屏铺满、无横向溢出；审稿完成后浮动「保存」按钮不再显示（此前会压住报告底部）。
 - 布局巡检：390×844 与 360×780 两档全部 12 项通过。360 宽时架构页头部两个按钮原本溢出 5px，已改为换行/等分；其余页面无溢出、无过小可点区域。
+- 字体子集：`pyftsubset`（GB2312 6763 汉字 + 标点 + 拉丁 + 假名）转 woff2 后，`public/fonts` 92 MB → **8.2 MB**；CSS 改为引用 woff2，页面渲染正常（测试全程无字体 404）。
+- 手机存储：知识库导入后 `window.__pagekinDebug.exists('/storage/imports') === false`，手机端 `Download/参考.txt` 原样保留；资料原文区宽度 390（满屏），列表列 `display:none`，返回按钮可见且可回到列表。
 - 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs`、`patch-field.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
 
 ## 4. 测试过程中修复的缺陷（回归记录）
@@ -86,6 +88,7 @@
 | 原项目全量 vitest/browser 测试 | 本次未改动 `src/`、`electron/` 业务代码；`tsc` 通过；全量测试耗时长，未在本环境执行 |
 | 完整 AI 工作流（审稿/修稿/定稿/蓝图/知识库嵌入与检索） | 需要真实模型或更完整的 mock 数据；未端到端执行（用 mock 跑通了设定页「AI 微调」生成预览与「AI 审稿」→ 审稿报告面板布局，修稿/定稿/蓝图生成仍未跑） |
 | zip 导入/导出（yauzl 仍为桩）、真实 Android 文件选择器（MANAGE_EXTERNAL_STORAGE）在真机上的授权弹窗与文件读写、代理、MCP | 前者未实现（见已知问题）；文件访问只在 mock 原生桥下验证，真机未装 APK 验证 |
+| 真机字体渲染与子集缺字情况（生僻字 fallback） | 子集只含 GB2312 常用汉字 + 标点 + 拉丁 + 假名，仿真里未发现缺字，真机字体回退需实机看 |
 
 ## 6. 复现
 

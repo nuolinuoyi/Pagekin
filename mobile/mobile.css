@@ -323,6 +323,10 @@ html.pagekin-android {
   }
   html.pagekin-android .paper-ink .pi-toast { width: auto; max-width: none; }
 
+  /* 命令面板：手机上隐藏键盘快捷键提示，少占高度 */
+  html.pagekin-android .stage-palette-foot,
+  html.pagekin-android .stage-palette-input kbd { display: none; }
+
   /* 命令面板贴顶显示并适配可见高度 */
   html.pagekin-android .stage-palette {
     top: calc(var(--pk-vv-top) + 8px);

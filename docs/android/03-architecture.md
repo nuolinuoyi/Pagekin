@@ -158,7 +158,7 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 | 无安全区适配 | `--pk-safe-top/bottom` = `env(safe-area-inset-*)`，状态栏/手势条留白 |
 | 软键盘遮挡输入 | `android:windowSoftInputMode="adjustResize"`；`visualViewport` 监听写入 `--pk-keyboard-inset` 并收缩 `.stage-shell` 高度 |
 | 返回键直接退出 | `MainActivity.onBackPressed` → `window.__pagekinHandleBack()`：依次关闭选择面板 → 抽屉 → 打开的对话框/浮层，都没有才退出 |
-| 目录选择依赖 Electron 原生对话框 | `dialog.showOpenDialog` shim → `dir-picker.ts` 底部面板（支持上一级、进入子目录、新建文件夹、新建文件名）；文件访问从仅 VFS 扩展为「应用目录 + 手机存储」双来源：选手机文件复制进 `/storage/imports/<批次>/` 交给业务，选手机目录挂载为 `/storage/device-out/<名字>` 并在 VFS 写入时穿透到真实存储；`dialog:select-folder` 的授权逻辑继续生效 |
+| 目录选择依赖 Electron 原生对话框 | `dialog.showOpenDialog` shim → `dir-picker.ts` 底部面板（支持上一级、进入子目录、新建文件夹、新建文件名）；**默认就是手机存储**（不再提供「应用目录」入口，仅在无原生桥时回退 VFS）；选手机文件直接返回真实路径（知识库导入走 `overrides.ts` 的 `dialog:select-knowledge-files` + `fs:grant-read-file` 设备授权，不再复制副本到 VFS），选手机目录挂载为 `/storage/device-out/<名字>` 并在 VFS 写入时穿透到真实存储；`dialog:select-folder` 的授权逻辑继续生效 |
 | 自动更新 | `update:*` 通道返回 `idle` + 明确错误码（由 APK 安装更新），界面不报错 |
 | 底部按钮压到系统手势区 | `capacitor.config.json` 设 `android.adjustMarginsForEdgeToEdge: "auto"`，Android 15 强制 edge-to-edge 时由 Capacitor 按系统栏 Insets 给 WebView 加外边距；`.stage-shell` 另加 `padding-bottom: var(--pk-safe-bottom)` 兜底（Android WebView 的 `env(safe-area-inset-*)` 通常为 0，不能只靠 CSS） |
 | 手机无 `Ctrl+S`、内容容易丢 | `ui-shell.ts` 每 3 秒检查 `.stage-saved[data-dirty]` 等“未保存”标记：编辑器派发 Ctrl+S，其它页面点“保存”按钮；IME 组合输入、打开对话框时跳过；切后台（`visibilitychange`）再试一次 |
@@ -181,6 +181,6 @@ Pagekin 是 Electron 44 + React 19 + TypeScript 的桌面应用：
 ## 7. 与桌面端的差异（如实列出）
 
 1. 系统托盘、窗口最小化/最大化、自动更新、系统通知（应用内 toast 保留）为桌面专属，Android 端不提供；`update:*` 通道给出明确的禁用状态。
-2. 文件系统是应用私有 VFS + 原生 HTTP 桥；文件导入/导出通过叠加的 `PagekinFs` 原生文件桥访问 `/storage/emulated/0`（`MANAGE_EXTERNAL_STORAGE`，旧系统走运行时存储权限），导入复制进 VFS、导出目录挂载并写穿透；未接入 Android SAF 选择器，zip（yauzl）仍为桩（见已知问题）。
+2. 文件系统是应用私有 VFS + 原生 HTTP 桥；文件导入/导出通过叠加的 `PagekinFs` 原生文件桥访问 `/storage/emulated/0`（`MANAGE_EXTERNAL_STORAGE`，旧系统走运行时存储权限）：导入直接读手机文件（不落应用内副本）、导出目录挂载并写穿透；未接入 Android SAF 选择器，zip（yauzl）仍为桩（见已知问题）。字体为子集化 woff2（常用 GB2312 汉字 + 标点 + 拉丁 + 假名），生僻字回退系统字体。
 3. 原生模块 better-sqlite3 / LanceDB 被 sql.js、纯 JS 向量检索替换，数据库文件格式（SQLite）保持兼容，但桌面端 `.ai-novel/lancedb` 目录不直接使用（跨端迁移时知识库按快照重建）。
 4. `models.json` 的 API Key 在桌面端是明文；Android 端存储在同一虚拟文件系统中（应用沙箱内），尚未接入 Android Keystore（见已知问题）。

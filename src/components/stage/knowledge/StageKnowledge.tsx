@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { BookOpen, FileText, FileUp, Library, MoreHorizontal, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, FileText, FileUp, Library, MoreHorizontal, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
 import type { KBDocument } from '../../../services/knowledge-service'
 import type { ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
 import type { PlanningImportConflict, SameNameChoice } from '../../../shared/planning-import'
@@ -212,6 +212,19 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
     shelfButtons.current[nextIndex]?.focus()
   }
 
+  const isReading = selected !== null || activeArchive !== null
+
+  const leaveReader = () => {
+    const unsaved = dirty || archiveDirty
+    if (unsaved && typeof window !== 'undefined' && !window.confirm(text(
+      '有未保存的修改，返回会丢失这些修改。确定返回吗？',
+      'There are unsaved changes. Going back will discard them. Leave anyway?',
+      '未保存の変更があります。戻ると破棄されます。よろしいですか？',
+    ))) return
+    kb.discardDraft()
+    setSelectedArchiveRunId(null)
+  }
+
   const shelfNameForRole = (role: KnowledgeDocumentRole) => {
     if (role === 'finalized-chapter') return text('定稿章节', 'Final chapters', '定稿済みの章')
     if (role === 'reference') return text('拆书参考', 'Analyzed novels', '分析した小説')
@@ -245,7 +258,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
   return (
     <div className="stage-kb-frame">
-      <div className="stage-kb">
+      <div className={`stage-kb${isReading ? ' is-reading' : ''}`}>
         <nav className="stage-kb-col stage-kb-docs" aria-label={text('资料', 'Materials', '資料')}>
           <div className="stage-kb-head">
             <h1 className="stage-kb-title">{text('知识库', 'Knowledge base', 'ナレッジベース')}</h1>
@@ -394,6 +407,13 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
         </nav>
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
+          {isReading && (
+            <div className="stage-kb-backrow">
+              <Button variant="text" size="sm" onClick={leaveReader}>
+                <ArrowLeft size={16} aria-hidden="true" />{text('返回资料列表', 'Back to materials', '資料一覧に戻る')}
+              </Button>
+            </div>
+          )}
           {loadError && <Notice tone="danger" title={text('读取知识库失败', 'Could not read the knowledge base', 'ナレッジベースを読み込めませんでした。')}>{loadError}</Notice>}
           {kb.finalCheckFailed && !kb.loadError && (
             <Notice

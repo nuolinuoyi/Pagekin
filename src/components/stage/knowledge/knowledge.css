@@ -628,3 +628,92 @@
     padding: var(--s-5) var(--s-5) var(--s-8);
   }
 }
+
+/* ===== 手机窄屏：资料列表与原文改为单栏切换，不再左右挤压 ===== */
+.stage-kb-backrow {
+  display: none;
+}
+
+@container (max-width: 620px) {
+  .stage-kb-frame {
+    height: 100%;
+  }
+
+  .stage-kb {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .stage-kb-docs {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    border-right: 0;
+    padding: var(--s-4) var(--s-4) var(--s-6);
+    gap: var(--s-2);
+  }
+
+  .stage-kb-title {
+    font-size: var(--fs-24);
+  }
+
+  .stage-kb-help {
+    font-size: var(--fs-13);
+  }
+
+  .stage-kb-docs .stage-kb-import {
+    min-height: 46px;
+    font-size: var(--fs-14);
+  }
+
+  .stage-kb-shelf,
+  .stage-kb-doc {
+    min-height: 44px;
+  }
+
+  .stage-kb-search {
+    flex: none;
+    max-height: 40%;
+    overflow-y: auto;
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+    padding: var(--s-3) var(--s-4) calc(var(--s-5) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .stage-kb-reader {
+    display: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--s-2) var(--s-4) calc(var(--s-8) + env(safe-area-inset-bottom, 0px));
+    gap: var(--s-3);
+  }
+
+  .stage-kb.is-reading .stage-kb-docs,
+  .stage-kb.is-reading .stage-kb-search {
+    display: none;
+  }
+
+  .stage-kb.is-reading .stage-kb-reader {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .stage-kb-backrow {
+    display: flex;
+    margin: 0 0 calc(-1 * var(--s-2)) calc(-1 * var(--s-3));
+  }
+
+  .stage-kb-doc-title {
+    font-size: var(--fs-20);
+  }
+
+  .stage-kb-editor {
+    min-height: 56vh;
+    padding: var(--s-4);
+    font-size: var(--fs-16);
+    line-height: 1.8;
+  }
+}

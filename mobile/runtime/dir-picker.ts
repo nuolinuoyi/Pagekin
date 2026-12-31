@@ -18,6 +18,8 @@ export interface PickerOptions {
   multiple?: boolean
   fileName?: string
   accept?: string[]
+  /** 选手机文件时直接返回真实路径（不复制进应用内文件系统） */
+  rawDevicePaths?: boolean
 }
 
 const IMPORTS_DIR = '/storage/imports'
@@ -92,7 +94,8 @@ export function showPicker(options: PickerOptions): Promise<string[] | null> {
   ensureStyle()
   const mode = options.mode ?? 'dir'
   return new Promise(resolve => {
-    let view: 'vfs' | 'device' = 'vfs'
+    const hasDevice = deviceFsAvailable()
+    let view: 'vfs' | 'device' = hasDevice ? 'device' : 'vfs'
     let vfsCurrent = normalizePath(options.startPath ?? '/storage/projects')
     if (!vfsExists(vfsCurrent)) vfsMkdir(vfsCurrent, true)
     let deviceInfo = deviceFsInfo()
@@ -122,7 +125,7 @@ export function showPicker(options: PickerOptions): Promise<string[] | null> {
       extra.style.padding = '0 16px 10px'
       extra.appendChild(nameInput)
     }
-    if (deviceFsAvailable()) {
+    if (hasDevice) {
       const grant = document.createElement('button')
       grant.type = 'button'
       grant.className = 'pk-grant'
@@ -188,7 +191,7 @@ export function showPicker(options: PickerOptions): Promise<string[] | null> {
       if (mode === 'file') {
         if (selected.size === 0) return
         const picks = [...selected]
-        if (view === 'device') {
+        if (view === 'device' && !options.rawDevicePaths) {
           const copies = copyDeviceFilesToVfs(picks)
           if (copies.length === 0) { showNote('读取所选文件失败，请确认已授权'); return }
           close(copies)
@@ -226,17 +229,6 @@ export function showPicker(options: PickerOptions): Promise<string[] | null> {
       list.appendChild(item)
     }
 
-    const switchView = (next: 'vfs' | 'device'): void => {
-      selected.clear()
-      showNote('')
-      view = next
-      if (next === 'device') {
-        deviceInfo = deviceFsInfo()
-        if (deviceInfo && !deviceCurrent.startsWith(deviceInfo.root)) deviceCurrent = deviceInfo.root
-      }
-      render()
-    }
-
     const render = (): void => {
       const pathLabel = panel.querySelector('.pk-path') as HTMLDivElement
       pathLabel.textContent = view === 'device' ? `手机存储 ${deviceCurrent}` : vfsCurrent
@@ -245,11 +237,6 @@ export function showPicker(options: PickerOptions): Promise<string[] | null> {
       const grant = panel.querySelector('.pk-grant') as HTMLButtonElement | null
       if (grant) grant.hidden = !(view === 'device' && deviceInfo !== null && !deviceInfo.granted)
 
-      if (view === 'vfs') {
-        if (deviceFsAvailable()) addRow('📱 手机存储', () => switchView('device'))
-      } else {
-        addRow('🗂 应用目录', () => switchView('vfs'))
-      }
       primary.textContent = primaryLabel()
       primary.disabled = mode === 'file' && selected.size === 0
 

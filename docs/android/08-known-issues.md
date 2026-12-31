@@ -17,7 +17,7 @@
 | 编号 | 功能 | 现象 | 原因 | 后续方向 |
 | --- | --- | --- | --- | --- |
 | B-1 | 导入旧项目 / 导入小说（zip） | 选择手机上文件已可用（`PagekinFs`），但 zip（`.ainovel` 归档、epub、docx）解压仍会失败 | `yauzl` 在 `mobile/runtime/yauzl.ts` 是桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`） | 用 `fflate`（已加入依赖）重写 zip 读取（文件已能由 `PagekinFs` 读入 VFS） |
-| B-2 | 桌面 → Android 数据迁移 | 手机存储可浏览、文件可复制进 VFS，但还没有「导入整个 `.ai-novel` 目录」的入口 | 只有通用文件选择（单文件复制进 `/storage/imports/`），没有目录导入通道；设计见 `04-data-migration.md` | 用 `PagekinFs.list` 遍历目录并复制进 VFS，再走 `project:open` |
+| B-2 | 桌面 → Android 数据迁移 | 手机存储可浏览、单个文件可直接读取（不落应用内副本），但还没有「导入整个 `.ai-novel` 目录」的入口 | 只有单文件选择，没有目录导入通道；设计见 `04-data-migration.md` | 用 `PagekinFs.list` 遍历目录并复制进 VFS，再走 `project:open` |
 | B-3 | 备份 / 导出 | 导出文本（Markdown/TXT）可写到手机目录（`device-out` 写穿透已通过 mock 测试）；项目归档（`.ainovel` zip）写入仍依赖未实现的归档链路 | zip 打包/读取未打通 | 同 B-1 |
 | B-4 | 网络代理设置 | 设置项可见，但原生 HTTP 桥不读取 HTTP 代理配置 | `HttpURLConnection` 默认走系统网络；没有连接项目代理配置 | 在 `NativeHttpBridge` 里按设置创建 `Proxy` 或使用 OkHttp；未实现 |
 | B-5 | MCP 服务 | 依赖 `child_process` 启动外部 MCP 进程 | 子进程 shim 不具备该能力 | Android 上需要内嵌 MCP 客户端或禁用；当前未实现 |
@@ -50,7 +50,7 @@
 | --- | --- | --- | --- |
 | E-1 | `pnpm-lock.yaml` 未更新（依赖是手工从镜像下载 tarball 装入 `node_modules` 并手工写 `package.json`） | `pnpm install --frozen-lockfile` 在干净环境会失败；CI 复现需重新生成锁文件 | 在能访问 npm registry 的环境执行一次 `pnpm install` 并提交锁文件 |
 | E-2 | `vite.android.config.ts` / `mobile/` 不在根 `tsconfig.json` 的 `include` 中 | 新增代码没有类型检查保护 | 可新增 `tsconfig.mobile.json` 并接入检查 |
-| E-3 | APK 约 65 MB（其中 92 MB 的世界字体打进 assets，压缩后约 55 MB） | 首次安装包体偏大 | 可对中文字体做子集化（`pyftsubset`）或首次启动下载；需确认授权与字体一致性 |
+| E-3 | ~~APK 约 65 MB（字体 92 MB）~~ **已解决**：字体子集化（GB2312 6763 汉字 + 标点 + 拉丁 + 假名）并转 woff2，`public/fonts` 8.2 MB，APK **15.6 MB**；设置里的字体选择项已删除 | 子集不含 GB2312 以外的生僻字，遇到时会回退系统字体（可能字形不一致）；若后续要更全字集需重新子集化 | 换字体或扩大字集时按 `09-build-guide.md` 的 `pyftsubset` 命令重新生成 |
 | E-4 | `dist-android`、`android/app/build`、`android/app/src/main/assets/public` 是构建产物（已在 `.gitignore` 忽略） | 仓库不包含 APK | 发布时用 CI 产物或 `docs/android/` 中的构建说明自行构建 |
 | E-5 | `npx tsc --noEmit` 需要 `NODE_OPTIONS=--max-old-space-size=5120`（8GB 沙箱默认堆会 OOM） | 本环境已通过（exit 0），CI 需给足内存 | 见构建说明 |
 | E-6 | 图标/启动图由 `build/icon.png` 生成 | 未做各厂商自适应图标细调 | 可接受 |
@@ -64,3 +64,4 @@
 | F-2 | 宽屏（>900px，如平板横屏）仍走桌面布局 | 平板体验未专门适配 | 可在后续加平板断点 |
 | F-3 | 长文本（2 万字）可编辑保存，但滚动/输入延迟未测真机 | 手机性能差异大 | 真机停留测试 |
 | F-4 | 部分 Radix popper / toast 的触屏命中区域未逐一核对 | 可能有小按钮难按 | 真机走查 |
+| F-5 | 知识库手机页在 ≤620px 改为单栏（列表 ↔ 原文切换），断点以下不显示桌面三栏的「在资料里查找」与原文同屏 | 桌面端行为不变；手机需先返回列表再用底部查找 | 如需要可在后续把查找做成顶栏入口 |
