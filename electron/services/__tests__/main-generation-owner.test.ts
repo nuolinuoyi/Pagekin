@@ -3312,6 +3312,82 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(readEnvelope()).toEqual(approvedEnvelope)
     expect(f.dispatch).toHaveBeenCalledTimes(2)
   })
+  it('stages and approves architecture detail artifacts containing unquoted Chinese numeral ages while enforcing artifact hashes', async () => {
+    const slots = ['沈砚秋', '赵德全', '许仲谋'].map((name, index) => ({
+      slotId: `slot-${index + 1}`,
+      name,
+      role: index === 0 ? 'protagonist' : 'supporting',
+      narrativeDuty: '盐案关键人物',
+      relations: [],
+    }))
+    const makeEntry = (slot: (typeof slots)[number], age: string) => ({
+      slotId: slot.slotId,
+      name: slot.name,
+      role: slot.role,
+      gender: '男',
+      age,
+      ...Object.fromEntries(CHARACTER_DETAIL_DESCRIPTION_FIELDS.map(field => [field, `${slot.name}${field}`])),
+      currentState: {
+        ...Object.fromEntries(CHARACTER_STATE_TEXT_FIELDS.map(field => [field, `${slot.name}${field}`])),
+        updatedAtChapter: 0,
+      },
+    })
+    const rawDetails = JSON.stringify({
+      entries: [
+        makeEntry(slots[0], '二十三'),
+        makeEntry(slots[1], '__AGE_52__'),
+        makeEntry(slots[2], '__AGE_64__'),
+      ],
+    })
+      .replace('"__AGE_52__"', '五十二')
+      .replace('"__AGE_64__"', '六十四')
+    const outputs = [JSON.stringify({ slots }), rawDetails]
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: outputs[dispatch.mock.calls.length - 1] })
+      return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch)
+    const run = f.owner.begin({
+      ...f.begin,
+      operation: 'character-architecture',
+      output: 'structured-data',
+      promptKeys: ['character_dynamics'],
+      skillStages: ['planning'],
+    })
+    for (const purpose of ['character-architecture-manifest', 'character-architecture-details']) {
+      await f.owner.execute({ handle: run.handle, invocationNonce: purpose, task: { ...task, purpose, output: 'structured-data' } })
+    }
+    const artifacts = f.owner.read(run.handle).artifacts
+    const source = {
+      kind: 'generation' as const,
+      inputKind: 'architecture' as const,
+      handle: run.handle,
+      manifestArtifactId: artifacts[0].artifactId,
+      artifacts: artifacts.map(({ artifactId, revision, textHash }) => ({ artifactId, revision, textHash })),
+    }
+    const batch = f.owner.characterProposals.stage(source)
+    expect(batch.items.map(item => [item.fields.name, item.fields.age])).toEqual([
+      ['沈砚秋', '二十三'],
+      ['赵德全', '五十二'],
+      ['许仲谋', '六十四'],
+    ])
+    expect(() => f.owner.characterProposals.stage({
+      ...source,
+      artifacts: source.artifacts.map((artifact, index) => index === 1 ? { ...artifact, textHash: '0'.repeat(64) } : artifact),
+    })).toThrow('CHARACTER_PROPOSAL_ARTIFACT_INVALID')
+    f.owner.characterProposals.approve({
+      proposalBatchId: batch.proposalBatchId,
+      expectedRevision: batch.revision,
+      operationId: 'adopt-unquoted-chinese-age',
+      selections: batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })),
+    })
+    const rows = f.db.prepare('SELECT name, age FROM characters ORDER BY rowid').all()
+    expect(rows).toEqual([
+      { name: '沈砚秋', age: '二十三' },
+      { name: '赵德全', age: '五十二' },
+      { name: '许仲谋', age: '六十四' },
+    ])
+  })
   it.each(['unknown', 'misplaced'] as const)('rejects an %s architecture derivation marker', async mutation => {
     const f = mutation === 'unknown' ? await architectureProposed() : await proposed()
     const batch = f.owner.characterProposals.stage(f.source)
@@ -6662,6 +6738,122 @@ describe('reasoning readiness before dispatch', () => {
     expect(JSON.parse(String(fetch.mock.calls[1][1].body))).not.toHaveProperty('reasoning_effort')
     expect((await f.owner.execute(request)).outcome.content).toBe(result.outcome.content)
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [401, '{"code":30014,"message":"Token is invalid."}', 'GENERATION_PROVIDER_AUTH_FAILED'],
+    [403, '{"code":30001,"message":"Sorry, your account balance is insufficient"}', 'GENERATION_PROVIDER_NO_BALANCE'],
+  ] as const)('fails first write on HTTP %i probe error without sending a second request and succeeds after key update', async (status, body, failureCode) => {
+    const fetch = syntheticStream()
+    const prose = fetch.getMockImplementation()!
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    fetch.mockImplementation((url, init) => {
+      const headers = new Headers(init?.headers)
+      if (headers.get('authorization') === 'Bearer bad-key') {
+        return Promise.resolve(new Response(body, { status, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return prose(url, init)
+    })
+    try {
+      f.model.apiKey = 'bad-key'
+      const firstRun = f.owner.begin(f.begin)
+      const failed = await f.owner.execute({ handle: firstRun.handle, invocationNonce: 'bad-key-attempt', task })
+      expect(failed.outcome.status).toBe('incomplete')
+      expect(failed.outcome.finishReason).toBe('error')
+      expect(failed.outcome.receipt.failureCode).toBe(failureCode)
+      expect(failed.run.ledger?.physicalRequests).toBe(0)
+      expect(failed.run.ledger?.tokenLiability).toBe(0)
+      expect(failed.run.budgetDiagnostics?.[0]).toMatchObject({ actualState: 'not-dispatched', failureCode })
+      expect(f.db.prepare('SELECT count(*) FROM llm_calls').pluck().get()).toBe(0)
+      const replayed = await f.owner.execute({ handle: firstRun.handle, invocationNonce: 'bad-key-attempt', task })
+      expect(replayed.outcome.receipt.visibleArtifact).toEqual(failed.outcome.receipt.visibleArtifact)
+      expect(replayed.outcome.receipt.failureCode).toBe(failureCode)
+      expect(fetch).toHaveBeenCalledTimes(1)
+
+      f.model.apiKey = 'good-key'
+      readiness.invalidateConfig(f.model.id)
+      const secondRun = f.owner.begin({ ...f.begin, uiActionNonce: 'fixed-key-click' })
+      const recovered = await f.owner.execute({ handle: secondRun.handle, invocationNonce: 'fixed-key-attempt', task })
+      expect(recovered.outcome.status).toBe('completed')
+    } finally {
+      readiness.cancelAll()
+    }
+  })
+
+  it.each([
+    [401, '{"code":30014,"message":"Token is invalid."}', 'GENERATION_PROVIDER_AUTH_FAILED'],
+    [403, '{"code":30001,"message":"Sorry, your account balance is insufficient"}', 'GENERATION_PROVIDER_NO_BALANCE'],
+  ] as const)('preserves %i readiness failure in outline recovery across reopen with zero budget cost and allows explicit retry after key fix', async (status, body, failureCode) => {
+    const fetch = syntheticStream()
+    const answer = outlineEntry(1)
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    fetch.mockImplementation((_url, init) => {
+      const headers = new Headers(init?.headers)
+      if (headers.get('authorization') === 'Bearer bad-key') {
+        return Promise.resolve(new Response(body, { status, headers: { 'Content-Type': 'application/json' } }))
+      }
+      const chunk = JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] })
+      return Promise.resolve(new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }))
+    })
+    try {
+      f.model.apiKey = 'bad-key'
+      const run = f.owner.begin(outlineSelection(f, 1))
+      const failed = await f.owner.execute({ handle: run.handle, invocationNonce: 'outline-bad-key', task: outlineTask(run.plotOutline!) })
+      expect(failed.outcome.receipt.failureCode).toBe(failureCode)
+      expect(failed.run.ledger?.physicalRequests).toBe(0)
+      expect(failed.run.ledger?.tokenLiability).toBe(0)
+      expect(fetch).toHaveBeenCalledTimes(1)
+
+      const reopened = f.reopen()
+      const context = reopened.readContext(run.handle)
+      expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: 1, reason: 'unknown-completion' })
+      expect(context.plotOutlineRecovery).toMatchObject({ failureCode, rejectedReply: null, completeChapters: [] })
+      expect(reopened.listRecovery().planning[0]?.plotOutlineRecovery).toMatchObject({ failureCode })
+
+      f.model.apiKey = 'good-key'
+      readiness.invalidateConfig(f.model.id)
+      const next = reopened.restart(run.handle, { ...outlineSelection(f, 1), uiActionNonce: 'outline-explicit-retry' })
+      const recovered = await reopened.execute({ handle: next.handle, invocationNonce: 'outline-fixed-key', task: outlineTask(next.plotOutline!) })
+      expect(recovered.outcome.status).toBe('completed')
+      expect(recovered.outcome.content).toBe(answer)
+    } finally {
+      readiness.cancelAll()
+    }
+  })
+
+  it('still dispatches generation when readiness probe fails with transient 502', async () => {
+    const fetch = syntheticStream()
+    const prose = fetch.getMockImplementation()!
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    let probeCalls = 0
+    let proseCalls = 0
+    fetch.mockImplementation((url, init) => {
+      const parsed = JSON.parse(String(init?.body))
+      if (parsed.max_tokens === 1536) {
+        probeCalls += 1
+        return Promise.resolve(new Response('bad gateway', { status: 502 }))
+      }
+      proseCalls += 1
+      return prose(url, init)
+    })
+    try {
+      const { handle } = f.owner.begin(f.begin)
+      const result = await f.owner.execute({ handle, invocationNonce: 'transient-502', task })
+      expect(result.outcome.status).toBe('completed')
+      expect(probeCalls).toBeGreaterThanOrEqual(1)
+      expect(proseCalls).toBe(1)
+    } finally {
+      readiness.cancelAll()
+    }
   })
 
   it('observes reasoning immediately despite cached non-reasoning evidence', async () => {
