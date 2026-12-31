@@ -258,7 +258,7 @@ State the immediate visible threat and the deeper hidden truth or long-term myst
 6. Avoid flat saints, irrational antagonists, and characters who exist only as tools unless the author explicitly requests them.
 
 [Output contract]
-Return exactly one JSON object with "schemaVersion":1 and "entries":[...]. Every relationship must target another character in the same entries array. Do not output Markdown, a preface, a code fence, or reasoning; the runtime supplies the complete immutable field contract.
+Return exactly one JSON object. Its structure and fields follow the immutable JSON contract appended to this task; do not add fields or wrappers outside that contract, and every relationship must target another character in the same result. Do not output Markdown, a preface, a code fence, or reasoning; the runtime supplies the complete immutable field contract.
 
 [Reference works]
 {{reference_works}}`,

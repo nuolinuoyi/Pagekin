@@ -65,6 +65,7 @@
 23. 包体 64.9 MB（字体 92 MB）与设置里的字体选项 → 全部字体子集化（GB2312 汉字 + 标点 + 拉丁 + 假名）并转 woff2，`public/fonts` 92 MB → 8.2 MB，APK → 15.6 MB；删除设置里的「界面字体 / 写作字体」两项（固定默认字体）。
 24. 手机知识库页左右两栏挤压（原文每行只剩 4 个字）→ 620px 以下改为单栏：先看资料列表 + 查找，点开资料后原文区整屏显示，带「返回资料列表」；命令面板隐藏键盘快捷键提示。
 25. 手机选择器「选择项目保存位置」能点不能滑 → Radix Dialog 的滚动锁拦了弹窗外的 `touchmove`，遮罩的 `touchstart` 又截断了冒泡；`dir-picker.ts` 在遮罩捕获阶段自行处理拖拽滚动 + 松手惯性，并在 `device-files.mjs` 加触摸上滑回归。
+26. 「生成故事架构」第 2 步（角色名单）报「模型返回了无法直接使用的格式 / 生成的 角色名单无效」→ 内建「角色图谱」提示词模板（`builtin-prompt-templates.ts` 中文版、`prompt-language.ts` 英文版）还留着旧的两段式前约定（「顶层必须包含 schemaVersion:1 与 entries:[...]」），而运行时清单合同要求 `{"slots":[...]}` 且禁止多余顶层键；模型按模板输出合法但形如 `{schemaVersion, entries}` 的 JSON，被 `decodeCharacterIdentityManifest` 拒绝。已删除模板里的旧结构约定，改为「结构以随步骤追加的不可变合同为准」；同步更新 `prompt-local-qwen-contract.test.ts` 断言并新增模板不得再出现 `schemaVersion`/`entries` 的信封回归；排查其余模板（蓝图 / 审稿 / 角色状态更新 / 全局配置）与运行时合同一致，无同类冲突。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -74,7 +75,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,769 字节**，SHA-256 `6e92d0576d8e6835f5950ddd7f937d0766261f39db53c8a3f17be6061a6da212`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,790 字节**，SHA-256 `eb8c332f39a19a8e080735d45f5b8a105ee1281418cc7955a534a2671490ef46`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（38 张截图）+ `07-test-report.md` 中的断言结果。
 

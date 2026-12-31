@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,769 字节**（字体子集化前 64.9 MB），SHA-256 `6e92d0576d8e6835f5950ddd7f937d0766261f39db53c8a3f17be6061a6da212` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,790 字节**（字体子集化前 64.9 MB），SHA-256 `eb8c332f39a19a8e080735d45f5b8a105ee1281418cc7955a534a2671490ef46` |
 | APK 内容抽查 | `unzip -l app-debug.apk`；`aapt2 dump permissions` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex`（`classes4.dex` 含 `NativeFsBridge`）；字体只有 8 个 woff2（`NotoSerifSC` 2.78 MB、`NotoSansSC` 2.04 MB、`LXGWWenKai` 1.66/1.63 MB、`Inter` 0.13/0.14 MB、`InstrumentSerif` 0.02 MB），无 `.ttf`；权限含 `READ_EXTERNAL_STORAGE(maxSdk 32)`、`WRITE_EXTERNAL_STORAGE(maxSdk 29)`、`MANAGE_EXTERNAL_STORAGE` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -82,6 +82,7 @@
 | 16 | 字体过多导致包体 64.9 MB；设置里还有没人需要的字体选择 | 92 MB 的 ttf 字体原样打进 assets | 全部字体 `pyftsubset` 子集化为 woff2（8.2 MB）；删除设置里的「界面字体」「写作字体」两项（固定默认），APK → 15.6 MB |
 | 17 | 手机知识库页左右两栏挤压，原文行宽只剩几个字；命令面板还显示键盘快捷键 | 知识库窄屏断点仍按 200px + 1fr 两栏布局；移动样式没隐藏命令面板 kbd | `knowledge.css` 加 ≤620px 单栏：列表 ↔ 原文切换 + 返回按钮；`StageKnowledge.tsx` 加 `is-reading` 与 `leaveReader`；`mobile.css` 隐藏 `.stage-palette-foot` 与 `.stage-palette-input kbd` |
 | 18 | 手机端选择器（如「选择项目保存位置」）点得动但**上下滑不动** | 选择器挂在 `body` 下，Radix Dialog 打开时 `react-remove-scroll` 会在 document 上拦住弹窗外的 `touchmove`；遮罩的 `touchstart` 又在捕获阶段 `stopPropagation`，列表自己的监听收不到事件 | `dir-picker.ts` 新增 `bindTouchScroll`：在遮罩（host）的捕获阶段接管 `touchstart/touchmove/touchend`，手动改 `scrollTop` 并带松手惯性，仅对列表内触摸生效；`device-files.mjs` 增加弹窗内上滑回归（`scrollTop` 197） |
+| 19 | 「生成故事架构」角色名单步骤在真机上失败：进度到 1/5 报「模型返回了无法直接使用的格式」，红字「生成的 角色名单无效，没有保存角色。请重新生成。」 | 内建角色规划模板仍写着旧输出约定（`顶层必须包含 "schemaVersion": 1 与 "entries": [...]`），与运行时追加的清单合同 `{"slots":[...]}`（只允许该顶层键、每项只允许 5 个字段）冲突；模型照模板吐出形如 `{schemaVersion, entries}` 的合法 JSON，`decodeCharacterIdentityManifest` 因缺少 `slots` 拒收；RunCard 看到的是合法 JSON，所以显示通用的「无法直接使用的格式」+ 原始输出 | `builtin-prompt-templates.ts`（zh）与 `prompt-language.ts`（en）的 `character_dynamics` 模板删掉旧 `schemaVersion`/`entries` 约定，改为「对象结构与字段以随本步骤追加的不可变 JSON 合同为准，不要添加合同之外的字段或额外包裹层」；`prompt-local-qwen-contract.test.ts` 去掉对旧字段的断言并加反向回归（模板不得再出现 `schemaVersion`/`entries` 信封）；同批排查蓝图 / 审稿 / 角色状态更新 / 全局配置模板，与运行时合同一致。vitest：prompt-local-qwen-contract + prompt-language-contract + character-proposal-parser-resilience 85/85、architecture.command 55/55 通过 |
 
 ## 5. 未执行的测试（如实说明）
 

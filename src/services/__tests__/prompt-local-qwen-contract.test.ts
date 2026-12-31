@@ -126,7 +126,6 @@ const expectedPromptVariables: Record<string, string[]> = {
 }
 
 const expectedJsonFields: Record<string, string[]> = {
-  character_dynamics: ['schemaVersion', 'entries'],
   generate_global_config: [
     'genre',
     'targetAudience',
@@ -281,6 +280,17 @@ describe('built-in model-neutral prompt contract', () => {
     expect(JSON.parse(example)).toMatchObject({ blueprints: [{ chapterNumber: 2, relationships: [] }] })
     expect(parseBlueprintSemanticResponseText(example, [2])).toHaveLength(1)
     expect(example).not.toContain('重要角色名')
+  })
+
+  it('keeps character-planning guidance free of the retired schemaVersion/entries envelope', () => {
+    for (const key of ['character_dynamics'] as const) {
+      const zh = promptText(key)
+      expect(zh).not.toContain('schemaVersion')
+      expect(zh).not.toMatch(/顶层必须包含/)
+      const en = getBuiltinPromptTemplate(key, 'en-US')?.content ?? ''
+      expect(en).not.toContain('schemaVersion')
+      expect(en).not.toContain('"entries":[...]')
+    }
   })
 
   it('preserves JSON output field contracts for structured prompts', () => {
