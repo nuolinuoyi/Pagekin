@@ -12,6 +12,7 @@ import type { InterfaceLocale, Locale } from '../../../../i18n/types'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import type { RecoveryCandidate } from '../../../../shared/recovery-candidate'
+import { useDraftStore } from '../../../../stores/draft-store'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
 import { useLLMStore } from '../../../../stores/llm-store'
@@ -19,6 +20,8 @@ import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore, type StageSheet } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
+import type { CharacterProposalBatch } from '../../../../shared/character-proposal'
+import { createCharacterProposalChoices } from '../../../../services/character-proposal-choices'
 import RunSheet from '../RunSheet'
 import { toast } from '../../../ui/Toast'
 import { createProjectArchTabId } from '../../../editor/arch-file-refresh-policy'
@@ -36,7 +39,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore, useLayoutStore, useEditorStore].map(store => snapshot(store as StoreApi<unknown>))
+const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore, useLayoutStore, useEditorStore, useDraftStore].map(store => snapshot(store as StoreApi<unknown>))
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
@@ -1775,5 +1778,385 @@ describe('按审稿意见修稿实时视图不展示原始 JSON 补丁（#1351�
     await render({ kind: 'run', tab: 'active' })
     await act(async () => host!.querySelector<HTMLButtonElement>('.run-step-row')?.click())
     expect(host!.querySelector('.run-output')?.textContent).toContain('未改动正文（审稿意见均已跳过）')
+  })
+})
+
+describe('批量自动定稿偏短草稿待确认暂停状态展示（#1611）', () => {
+  const shortPauseNote = note(
+    '第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+    'Chapter 3 draft is short and saved. Confirm before resuming auto-finalization.',
+    '第3章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+  )
+
+  function pausedBatchRun(locale: Locale): WorkflowRun {
+    return run('short-batch', 'awaiting_confirmation', {
+      type: 'batch_generate',
+      title: locale === 'en-US' ? 'Batch auto-finalize · Chapters 2–4' : '批量自动定稿 · 第 2 至 4 章',
+      uiLocale: locale,
+      currentStepIndex: 1,
+      completedAt: '2026-10-12T08:20:00.000Z',
+      confirmationPause: { kind: 'short_draft', chapterNumber: 3, notice: shortPauseNote },
+      steps: [
+        { id: 'c2', name: { key: 'batch.auto-finalize', params: { chapter: 2 } }, status: 'completed', logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:15:00.000Z' },
+        { id: 'c3', name: { key: 'batch.auto-finalize', params: { chapter: 3 } }, status: 'awaiting_confirmation', logs: [], startedAt: '2026-10-12T08:15:00.000Z', completedAt: '2026-10-12T08:20:00.000Z', result: '她关上灯，回家了。', confirmationNote: shortPauseNote },
+        { id: 'c4', name: { key: 'batch.auto-finalize', params: { chapter: 4 } }, status: 'pending', logs: [] },
+      ],
+    })
+  }
+
+  it.each<[InterfaceLocale, string, string, string, string, RegExp]>([
+    ['zh-CN', '历史', '待确认', '第 3 章草稿偏短，待确认', '第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。', /已取消|失败|未完成/u],
+    ['en-US', 'History', 'Needs confirmation', 'Chapter 3 short draft needs confirmation', 'Chapter 3 draft is short and saved. Confirm before resuming auto-finalization.', /Cancelled|Failed|Did not finish/i],
+    ['ja-JP', '履歴', '確認待ち', '第3章の草稿は短めのため確認待ち', '第3章の草稿は短めのため保存しました。確認してから自動確定を再開してください。', /キャンセル済み|失敗|未完了/u],
+  ])('运行卡主状态、步骤行、提示与历史列表统一展示非失败待确认态，绝不显示已取消或失败（%s）', async (interfaceLocale, historyTab, statusLabel, noticeTitle, noticeBody, forbidden) => {
+    const copyLoc = copyLocale(interfaceLocale)
+    useLocaleStore.setState({ interfaceLocale, locale: copyLoc })
+    useWorkflowStore.setState({ activeRuns: [], history: [pausedBatchRun(copyLoc)] })
+    batches = [{
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }]
+    await render({ kind: 'run', tab: 'active' })
+
+    const card = host!.querySelector<HTMLElement>('article.run-card[data-state="awaiting_confirmation"]')!
+    expect(card).not.toBeNull()
+    expect(card.querySelector('.run-badge[data-tone="warn"]')?.textContent).toBe(statusLabel)
+    expect(card.querySelector('.run-card-meta')?.textContent).toContain(statusLabel)
+    expect(card.querySelector('[data-tone="danger"]')).toBeNull()
+    expect(card.textContent).not.toMatch(forbidden)
+
+    const pausedStep = card.querySelector<HTMLElement>('li.run-step[data-status="awaiting_confirmation"]')!
+    expect(pausedStep).not.toBeNull()
+    expect(pausedStep.querySelector('.run-step-icon')?.getAttribute('data-tone')).toBe('warn')
+    expect(pausedStep.querySelector('.run-step-meta')?.textContent).toBe(statusLabel)
+    await act(async () => pausedStep.querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(pausedStep.querySelector('.run-step-error')).toBeNull()
+    expect(pausedStep.querySelector('.run-output')?.textContent).toContain('她关上灯，回家了。')
+    expect(pausedStep.textContent).toContain(noticeBody)
+
+    const notice = card.querySelector('.pi-notice')!
+    expect(notice.getAttribute('data-tone')).toBe('warn')
+    expect(notice.querySelector('.pi-notice-title')?.textContent).toBe(noticeTitle)
+    expect(notice.textContent).toContain(noticeBody)
+
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).not.toBeNull())
+
+    await click(historyTab)
+    const row = host!.querySelector<HTMLButtonElement>('.run-history-row')!
+    expect(row.querySelector('.run-step-icon')?.getAttribute('data-tone')).toBe('warn')
+    expect(row.querySelector('.run-history-meta')?.textContent).toContain(statusLabel)
+    expect(row.textContent).not.toMatch(forbidden)
+
+    await act(async () => row.click())
+    const detail = host!.querySelector('.run-history-detail')!
+    expect(detail.querySelector('li.run-step[data-status="awaiting_confirmation"] .run-step-meta')?.textContent).toBe(statusLabel)
+    expect(detail.querySelector('.pi-notice[data-tone="warn"] .pi-notice-title')?.textContent).toBe(noticeTitle)
+    expect(detail.querySelector('[data-tone="danger"]')).toBeNull()
+    expect(detail.textContent).not.toMatch(forbidden)
+  })
+
+  it('偏短草稿暂停后在恢复区点击不再恢复，上一次运行卡收起待确认指引而历史仍保留待确认，撤销后同步恢复', async () => {
+    useWorkflowStore.setState({ activeRuns: [], history: [pausedBatchRun('zh-CN')] })
+    let abandoned = false
+    const shortBatch = {
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }
+    const fallback = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'generation:set-recovery-abandoned') {
+        const request = args.find(arg => typeof arg === 'object' && arg !== null && 'abandoned' in arg) as { abandoned: boolean }
+        abandoned = request.abandoned
+        return undefined
+      }
+      if (channel === 'generation:list-recovery') {
+        return { planning: [], editors: [], reviews: [], drafts: [], batches: abandoned ? [] : [shortBatch], partial: false }
+      }
+      return fallback(channel, ...args)
+    })
+
+    await render({ kind: 'run', tab: 'active' })
+    await vi.waitFor(() => expect(button('不再恢复')).toBeTruthy())
+    expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).not.toBeNull()
+
+    await click('不再恢复')
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).toBeNull())
+    expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .run-badge[data-tone="warn"]')).toBeNull()
+
+    await click('历史')
+    const row = host!.querySelector<HTMLButtonElement>('.run-history-row')!
+    expect(row.querySelector('.run-history-meta')?.textContent).toContain('待确认')
+
+    await click('进行中')
+    const undoToast = [...document.querySelectorAll('.pi-toast:not([data-exiting])')].find(node => node.textContent?.includes('已不再恢复'))
+    expect(undoToast).toBeTruthy()
+    await act(async () => [...undoToast!.querySelectorAll('button')].find(item => item.textContent === '撤销')!.click())
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).not.toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).not.toBeNull())
+    for (const close of document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"]')) {
+      await act(async () => close.click())
+    }
+  })
+
+  it('改稿保存隐藏恢复卡后，撤回原短稿再保存同步恢复可恢复卡与确认按钮', async () => {
+    const original = '她关上灯，回家了。'
+    const edited = '她关上灯，回家了，又拉开百叶窗望向港湾。'
+    const shortBatch = {
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }
+    const paused = pausedBatchRun('zh-CN')
+    paused.confirmationPause = { ...paused.confirmationPause!, batchId: '批次', draftId: 101 }
+    useWorkflowStore.setState({ activeRuns: [], history: [paused] })
+    useDraftStore.setState({
+      draftsByChapter: { 3: [{ id: 101, version: 1, status: 'draft', wordCount: 9 } as never] },
+      dataProjectKey: session.projectPath,
+      dataProjectSession: session,
+    })
+    useEditorStore.setState({
+      tabs: [{
+        id: 'ai-novel://draft/101',
+        name: '第3章',
+        type: 'chapter',
+        chapterNumber: 3,
+        draftId: 101,
+        filePath: 'ai-novel://draft/101',
+        projectKey: session.projectPath,
+        content: original,
+        savedContent: original,
+        contentRevision: 1,
+        dirty: false,
+      }],
+      activeTabId: 'ai-novel://draft/101',
+    })
+    batches = [shortBatch]
+
+    await render({ kind: 'run', tab: 'active' })
+    await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+
+    batches = []
+    await act(async () => {
+      useDraftStore.getState().updateCachedDraftWordCount(101, 20, session)
+      useEditorStore.getState().settleTabSave('ai-novel://draft/101', { content: edited, contentRevision: 2 })
+    })
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).toBeNull())
+    expect(button('采用并继续自动定稿')).toBeUndefined()
+
+    batches = [shortBatch]
+    await act(async () => {
+      useDraftStore.getState().updateCachedDraftWordCount(101, 9, session)
+      useEditorStore.getState().settleTabSave('ai-novel://draft/101', { content: original, contentRevision: 3 })
+    })
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).not.toBeNull())
+    await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+  })
+
+  it('展开上一次运行暂停步骤在改稿保存或不再恢复后隐藏过时确认提示，历史页仍保留原始步骤说明', async () => {
+    const original = '她关上灯，回家了。'
+    const edited = '她关上灯，回家了，又拉开百叶窗望向港湾。'
+    const shortBatch = {
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }
+    const paused = pausedBatchRun('zh-CN')
+    paused.confirmationPause = { ...paused.confirmationPause!, batchId: '批次', draftId: 101 }
+    useWorkflowStore.setState({ activeRuns: [], history: [paused] })
+    useEditorStore.setState({
+      tabs: [{
+        id: 'ai-novel://draft/101',
+        name: '第3章',
+        type: 'chapter',
+        chapterNumber: 3,
+        draftId: 101,
+        filePath: 'ai-novel://draft/101',
+        projectKey: session.projectPath,
+        content: original,
+        savedContent: original,
+        contentRevision: 1,
+        dirty: false,
+      }],
+      activeTabId: 'ai-novel://draft/101',
+    })
+    batches = [shortBatch]
+
+    await render({ kind: 'run', tab: 'active' })
+    await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+    const pausedStep = () => host!.querySelector<HTMLElement>('article.run-card[data-state="awaiting_confirmation"] li.run-step[data-status="awaiting_confirmation"]')!
+    await act(async () => pausedStep().querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(pausedStep().querySelector('.run-step-detail .run-step-note')?.textContent).toContain('第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。')
+
+    batches = []
+    await act(async () => {
+      useEditorStore.getState().settleTabSave('ai-novel://draft/101', { content: edited, contentRevision: 2 })
+    })
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).toBeNull())
+    expect(pausedStep().querySelector('.run-step-detail .run-output')?.textContent).toContain(original)
+    expect(pausedStep().querySelector('.run-step-detail .run-step-note')).toBeNull()
+
+    await click('历史')
+    const row = host!.querySelector<HTMLButtonElement>('.run-history-row')!
+    await act(async () => row.click())
+    const historyStep = host!.querySelector<HTMLElement>('.run-history-detail li.run-step[data-status="awaiting_confirmation"]')!
+    await act(async () => historyStep.querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(historyStep.querySelector('.run-step-detail .run-step-note')?.textContent).toContain('第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。')
+  })
+
+  it('恢复列表 partial 为 true 时点击不再恢复仍隐藏上一次运行指引与展开步骤过时提示，历史仍保留且撤销同步恢复', async () => {
+    const paused = pausedBatchRun('zh-CN')
+    paused.confirmationPause = { ...paused.confirmationPause!, batchId: '批次', draftId: 101 }
+    useWorkflowStore.setState({ activeRuns: [], history: [paused] })
+    let abandoned = false
+    const shortBatch = {
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }
+    const fallback = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'generation:set-recovery-abandoned') {
+        const request = args.find(arg => typeof arg === 'object' && arg !== null && 'abandoned' in arg) as { abandoned: boolean }
+        abandoned = request.abandoned
+        return undefined
+      }
+      if (channel === 'generation:list-recovery') {
+        return { planning: [], editors: [], reviews: [], drafts: [], batches: abandoned ? [] : [shortBatch], partial: true }
+      }
+      return fallback(channel, ...args)
+    })
+
+    await render({ kind: 'run', tab: 'active' })
+    await vi.waitFor(() => expect(button('不再恢复')).toBeTruthy())
+    const pausedStep = () => host!.querySelector<HTMLElement>('article.run-card[data-state="awaiting_confirmation"] li.run-step[data-status="awaiting_confirmation"]')!
+    await act(async () => pausedStep().querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(pausedStep().querySelector('.run-step-detail .run-step-note')?.textContent).toContain('第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。')
+
+    await click('不再恢复')
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).toBeNull())
+    expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .run-badge[data-tone="warn"]')).toBeNull()
+    expect(pausedStep().querySelector('.run-step-detail .run-output')?.textContent).toContain('她关上灯，回家了。')
+    expect(pausedStep().querySelector('.run-step-detail .run-step-note')).toBeNull()
+
+    await click('历史')
+    const row = host!.querySelector<HTMLButtonElement>('.run-history-row')!
+    expect(row.querySelector('.run-history-meta')?.textContent).toContain('待确认')
+    await act(async () => row.click())
+    const historyStep = host!.querySelector<HTMLElement>('.run-history-detail li.run-step[data-status="awaiting_confirmation"]')!
+    await act(async () => historyStep.querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(historyStep.querySelector('.run-step-detail .run-step-note')?.textContent).toContain('第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。')
+
+    await click('进行中')
+    const undoToast = [...document.querySelectorAll('.pi-toast:not([data-exiting])')].find(node => node.textContent?.includes('已不再恢复'))
+    expect(undoToast).toBeTruthy()
+    await act(async () => [...undoToast!.querySelectorAll('button')].find(item => item.textContent === '撤销')!.click())
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).not.toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).not.toBeNull())
+    await act(async () => pausedStep().querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(pausedStep().querySelector('.run-step-detail .run-step-note')?.textContent).toContain('第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。')
+    for (const close of document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"]')) {
+      await act(async () => close.click())
+    }
+  })
+})
+
+describe('创作资料多组同名角色批量确认（#1637）', () => {
+  it('顶部次按钮一键处理未决同名分组后解锁底部唯一主按钮，且不覆盖手工调整与横向溢出', async () => {
+    const batch: CharacterProposalBatch = {
+      proposalBatchId: 'cpb:run-1637',
+      revision: 1,
+      status: 'pending-approval',
+      source: {
+        kind: 'generation',
+        inputKind: 'planning-material',
+        handle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: 'r', runId: 'run-1637' },
+        artifacts: [{ artifactId: 'a', revision: 1, textHash: 'h' }],
+      },
+      items: [
+        { selectionKey: '1:1:c1', sourceId: '1:1', fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' }, relationships: [], resolution: { status: 'resolved', characterId: 'heroine' } },
+        { selectionKey: '1:2:c1', sourceId: '1:2', fields: { name: '林岚', role: 'protagonist', background: '灯塔夜访者' }, relationships: [], resolution: { status: 'unresolved', candidateIds: ['heroine'] } },
+        { selectionKey: '1:1:c2', sourceId: '1:1', fields: { name: '陈九', role: 'supporting', background: '当铺掌柜' }, relationships: [{ targetName: '林岚', relation: '线人' }], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c3', sourceId: '1:1', fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c4', sourceId: '1:1', fields: { name: '周岚', role: 'supporting', background: '测绘师' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:2:c2', sourceId: '1:2', fields: { name: '周岚', role: 'supporting', background: '守夜人' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c5', sourceId: '1:1', fields: { name: '许青', role: 'supporting', background: '档案员' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:2:c3', sourceId: '1:2', fields: { name: '许青', role: 'supporting', background: '档案员', notes: '熟记潮汐表' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c6', sourceId: '1:1', fields: { name: '陆远', role: 'minor', background: '船坞学徒' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:2:c4', sourceId: '1:2', fields: { name: '陆远', role: 'minor', background: '船坞学徒', notes: '熟悉旧帆' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+      ],
+    }
+    const choices = createCharacterProposalChoices(batch, [{ characterId: 'heroine', name: '林岚', role: 'protagonist' }])
+    const waitingRun = run('1637', 'waiting', {
+      title: '从创作资料提取角色',
+      type: 'architecture_generation',
+      characterProposalBatch: batch,
+      characterProposalChoices: choices,
+      steps: [
+        { id: 's1', name: { key: 'planning.generate-character-candidates' }, status: 'completed', progress: 100, logs: [] },
+        { id: 's2', name: { key: 'planning.confirm-character-cards' }, status: 'pending', progress: 0, logs: [] },
+      ],
+    })
+    const confirmContinue = vi.fn()
+    useWorkflowStore.setState({
+      activeRuns: [waitingRun],
+      waitingRuns: { [waitingRun.id]: { waitingForConfirm: true, waitingAfterStepIndex: 0 } },
+      setCharacterProposalChoices: (runId, nextChoices) => {
+        useWorkflowStore.setState(state => ({
+          activeRuns: state.activeRuns.map(item =>
+            item.id === runId ? { ...item, characterProposalChoices: nextChoices } : item,
+          ),
+        }))
+        return true
+      },
+      confirmContinue,
+    })
+    await render({ kind: 'run', tab: 'active' })
+
+    const card = host!.querySelector<HTMLElement>('.run-card[data-state="waiting"]')!
+    expect(card.querySelectorAll('.pi-btn--primary')).toHaveLength(1)
+    const confirmBtn = card.querySelector<HTMLButtonElement>('.run-confirm-button')!
+    expect(confirmBtn.disabled).toBe(true)
+    expect(card.querySelector('.run-note')?.textContent).toContain('还有 5 组同名角色待决定')
+    expect([...card.querySelectorAll<HTMLButtonElement>('.proposal-group-toolbar button')].map(btn => btn.textContent)).toEqual([
+      '全部合并',
+      '全部保留',
+    ])
+
+    const proposalsBox = card.querySelector<HTMLElement>('.run-proposals')!
+    expect(proposalsBox.scrollWidth).toBeLessThanOrEqual(proposalsBox.clientWidth)
+
+    const chenSelect = card.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陈九"]')!
+    await act(async () => {
+      chenSelect.value = 'separate'
+      chenSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(card.querySelector('.run-note')?.textContent).toContain('还有 4 组同名角色待决定')
+    const mergeRemainingBtn = [...card.querySelectorAll<HTMLButtonElement>('.proposal-group-toolbar button')]
+      .find(btn => btn.textContent === '其余全部合并')!
+    expect(mergeRemainingBtn).toBeTruthy()
+    await act(async () => {
+      mergeRemainingBtn.click()
+    })
+
+    expect(confirmBtn.disabled).toBe(false)
+    expect(proposalsBox.scrollWidth).toBeLessThanOrEqual(proposalsBox.clientWidth)
+    await act(async () => {
+      confirmBtn.click()
+    })
+    expect(confirmContinue).toHaveBeenCalledWith(waitingRun.id)
+    const finalChoices = useWorkflowStore.getState().activeRuns[0]!.characterProposalChoices!
+    expect(finalChoices.materialGroups).toHaveLength(5)
+    expect(finalChoices.materialGroups?.find(item => item.selectionKey === '1:1:c2')?.mode).toBe('separate')
+    expect(finalChoices.materialGroups?.find(item => item.selectionKey === '1:1:c1')?.mode).toBe('merge')
   })
 })

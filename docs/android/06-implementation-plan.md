@@ -1,7 +1,7 @@
 # 实施计划与阶段进展
 
 - 工作分支：`feature/pagekin-android`（仅此分支有改动；`master` 未修改、未合并）
-- 基线：`a9519dd`（Pagekin 1.6.1）
+- 基线：`a9519dd`（Pagekin 1.6.1）；2027-01-01 合并上游 master `ecee544`（1.6.1 最新）
 - 更新状态：阶段 5（测试与修复）进行中
 
 ## 阶段 1：源码审计（完成）
@@ -67,6 +67,7 @@
 25. 手机选择器「选择项目保存位置」能点不能滑 → Radix Dialog 的滚动锁拦了弹窗外的 `touchmove`，遮罩的 `touchstart` 又截断了冒泡；`dir-picker.ts` 在遮罩捕获阶段自行处理拖拽滚动 + 松手惯性，并在 `device-files.mjs` 加触摸上滑回归。
 26. 「生成故事架构」第 2 步（角色名单）报「模型返回了无法直接使用的格式 / 生成的 角色名单无效」→ 内建「角色图谱」提示词模板（`builtin-prompt-templates.ts` 中文版、`prompt-language.ts` 英文版）还留着旧的两段式前约定（「顶层必须包含 schemaVersion:1 与 entries:[...]」），而运行时清单合同要求 `{"slots":[...]}` 且禁止多余顶层键；模型按模板输出合法但形如 `{schemaVersion, entries}` 的 JSON，被 `decodeCharacterIdentityManifest` 拒绝。已删除模板里的旧结构约定，改为「结构以随步骤追加的不可变合同为准」；同步更新 `prompt-local-qwen-contract.test.ts` 断言并新增模板不得再出现 `schemaVersion`/`entries` 的信封回归；排查其余模板（蓝图 / 审稿 / 角色状态更新 / 全局配置）与运行时合同一致，无同类冲突。
 27. 手机蓝图页「太拥挤」：装饰大字 `iii` + 大标题 + 5 个按钮换三排占去 259px，下面章节列表只分到 40% 高度（200px）与卡片各半截滚动 → 620px 以下重排：顶部压成一行（隐藏装饰字，小标题与「逐章规划」同行）、操作栏单排（写第 N 章 + AI 生成蓝图 + 更多，「AI 检查」「批量创作」收进「更多」菜单，隐藏说明文案）；正文改单栏——先看章节列表（整屏高度），点开一章后卡片整屏铺开、隐藏头部与列表，卡片顶栏带「← 列表」；「按指令微调本章」收进卡片更多菜单；输入框改为通栏、加大点按高度，修复 `.stage-bp-ctl` 负边距造成的 10px 横向溢出；`layout-fit.mjs` 增加 7 项蓝图布局断言。
+28. 跟上游 1.6.1：上游 `master` 从 `a9519dd` 走到 `ecee544`（201 个提交、333 个文件，含导入/定稿/知识库/批量定稿/模型探测/架构与蓝图对话框按轮选模型等）→ 把 `upstream/master` merge 进 `feature/pagekin-android`（不改 master、不 rebase 已推提交）；唯一文本冲突在 `StageKnowledge.tsx` 的 import 行（双方各加图标与 `failureText`，合并即可），`package.json` 自动合并保留 android 脚本；上游 `auto-reasoning-probe.ts` 新用 `node:crypto` 的 `scryptSync`，在 `mobile/runtime/node-shims.ts` 用 `@noble/hashes/scrypt` 补上（默认 N=16384/r=8/p=1/maxmem=32MB，与 Node 默认一致）并在 `mobile/runtime/crypto.ts` 导出，否则安卓构建报 `MISSING_EXPORT scryptSync`。合并后 `tsc`、9 组手机冒烟 96 项、相关 vitest 92 项全部通过，APK 重新 clean 打包。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -76,7 +77,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,614,872 字节**，SHA-256 `ce742161867f90c5e15dbe43cd781794d5910be88154603ab07e618c06455b6d`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,670,621 字节**，SHA-256 `3a59f1d08a5850cb4b354096431db52e5e7ff4f9760d96b29e20fc9557108099`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（38 张截图）+ `07-test-report.md` 中的断言结果。
 

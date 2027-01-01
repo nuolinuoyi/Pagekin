@@ -1,6 +1,6 @@
 # Pagekin Android 移植文档索引
 
-- 工作分支：`feature/pagekin-android`（基线 `a9519dd`，Pagekin 1.6.1）
+- 工作分支：`feature/pagekin-android`（初始基线 `a9519dd`；2027-01-01 已合并上游 `EthanYoQ/Pagekin` master `ecee544`，Pagekin 1.6.1）
 - 规则：只在工作分支修改；不修改 `master`、不向 `master` 合并、不删除远程历史
 
 ## 文档

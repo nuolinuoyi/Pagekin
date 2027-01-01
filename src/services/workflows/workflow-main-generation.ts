@@ -2,11 +2,12 @@ import { ignoreFailure } from '../../shared/ignore-failure'
 import { useWorkflowStore, type StepCallbacks, type WorkflowContext } from '../../stores/workflow-store'
 import { routeModelId } from '../model-routing'
 import { useLLMStore } from '../../stores/llm-store'
+import type { TokenUsage } from '../../shared/ipc-channels'
 import type { BeginGenerationRequest } from '../../shared/generation-owner-contract'
 import { availableGenerationModelId, type GenerationOperation } from '../../shared/model-stage-routing'
 import { createMainGenerationTransport } from '../generation/main-generation-transport'
-import { createMainOwnedGenerationRuntime, type GenerationRuntime, type MainGenerationRunHandle, type MainGenerationRunView, type MainGenerationSnapshot } from '../generation/generation-runtime'
-import { GenerationAttemptError, TerminalProviderFailureError, throwIfTerminalProviderFailure, type GenerationSession } from '../generation/generation-harness'
+import { createMainOwnedGenerationRuntime, type GenerationRuntime, type MainGenerationExecuteReceipt, type MainGenerationRunHandle, type MainGenerationRunView, type MainGenerationSnapshot } from '../generation/generation-runtime'
+import { GenerationAttemptError, TerminalProviderFailureError, throwIfTerminalProviderFailure, type GenerationOutcome, type GenerationSession } from '../generation/generation-harness'
 import { requireWorkflowProjectSession, workflowUiLocale } from './workflow-project-session'
 import { ipc } from '../ipc-client'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
@@ -23,6 +24,7 @@ export interface WorkflowMainGenerationSelection extends Omit<BeginGenerationReq
   restartHandle?: MainGenerationRunHandle
   retryNonce?: string
   parentRootActionId?: string
+  recoverPendingBlueprintSplit?: boolean
   onRunOpened?: (handle: MainGenerationRunHandle) => Promise<void>
 }
 export interface WorkflowMainGenerationRequest {
@@ -38,6 +40,28 @@ export interface WorkflowMainGenerationRuntime extends GenerationRuntime {
 export function pinWorkflowModel(context: WorkflowContext, modelId: string): void {
   context.generationModelId ||= modelId
   useWorkflowStore.getState().recordRunGenerationModel(context.runId, context.generationModelId)
+}
+
+function backfillOutcomeUsage(receipt: MainGenerationExecuteReceipt): GenerationOutcome {
+  const attempt = receipt.outcome.receipt
+  if (attempt.usage) return receipt.outcome
+  const attemptId = attempt.visibleArtifact?.attemptId
+  if (!attemptId) return receipt.outcome
+  const actual = receipt.run.budgetDiagnostics?.find(diagnostic => diagnostic.attemptId === attemptId)?.actual
+  if (!actual) return receipt.outcome
+  const usage: TokenUsage = {
+    promptTokens: actual.input,
+    completionTokens: actual.completion,
+    totalTokens: actual.total,
+    ...(typeof actual.reasoning === 'number' ? { reasoningTokens: actual.reasoning } : {}),
+  }
+  return {
+    ...receipt.outcome,
+    receipt: {
+      ...attempt,
+      usage,
+    },
+  }
 }
 
 export async function createWorkflowMainGenerationRuntime(request: WorkflowMainGenerationRequest,
@@ -77,36 +101,61 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
   context.requestMainGenerationCancellation = async () => { await cancel(); if (cancelFailure) throw cancelFailure }
   const open = async (selection: WorkflowMainGenerationSelection) => {
     if (closed || context.cancelled) throw new Error('GENERATION_WORKFLOW_CANCELLED')
-    const { resumeHandle, restartHandle, retryNonce, onRunOpened, ...intent } = selection
+    const { resumeHandle, restartHandle, retryNonce, onRunOpened, recoverPendingBlueprintSplit, ...intent } = selection
     if (resumeHandle && restartHandle) throw new Error('GENERATION_RECOVERY_SELECTION_INVALID')
     operation = selection.operation
-    importOrdinal = 0
-    importStage = !!intent.importSlot
     const previousRoot = context.mainGenerationRootHandle, previousRun = context.mainGenerationRunHandle
     const previousModelId = context.generationModelId, previousImportContext = context.data.importGenerationContext
+    const previousImportRetryMode = context.data.importBlueprintRetryMode
+    const previousImportRecoveryModelId = context.data.importRecoveryModelId
+    const previousLocalModelId = modelId
+    const previousImportOrdinal = importOrdinal, previousImportStage = importStage
+    importOrdinal = 0
+    importStage = !!intent.importSlot
     let openedView: MainGenerationRunView | undefined
     let begunModelId: string | null = null
     try {
-      const importRecovery = intent.importSlot ? await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', { slot: intent.importSlot }) : null
+      const preferredImportModelId = intent.importSlot
+        ? routeModelId(selection.operation) ?? availableGenerationModelId(useLLMStore.getState().models, modelId)
+        : null
+      context.data.importRecoveryModelId = undefined
+      const importRecovery = intent.importSlot
+        ? await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', {
+            slot: intent.importSlot,
+            ...(recoverPendingBlueprintSplit ? { recoverPendingBlueprintSplit: true } : {}),
+            ...(preferredImportModelId ? { preferredModelId: preferredImportModelId } : {}),
+          })
+        : null
       if (importRecovery) {
         if (resumeHandle && resumeHandle.runId !== importRecovery.view.handle.runId) throw new Error('GENERATION_IMPORT_SLOT_CHANGED')
         view = importRecovery.view
-        modelId = importRecovery.modelId
-        context.generationModelId = importRecovery.modelId
         context.data.importGenerationContext = importRecovery.frozenContext
+        context.data.importBlueprintRetryMode = importRecovery.blueprintRetryMode
+        if (preferredImportModelId && importRecovery.modelId !== preferredImportModelId) {
+          context.data.importRecoveryModelId = importRecovery.modelId
+        } else {
+          modelId = importRecovery.modelId
+          context.generationModelId = importRecovery.modelId
+        }
       } else if (resumeHandle) {
         const stored = await transport.read(resumeHandle)
         if (context.mainGenerationRootHandle && context.mainGenerationRootHandle.rootActionId !== resumeHandle.rootActionId)
           throw new Error('GENERATION_WORKFLOW_ROOT_CHANGED')
-        if (!importStage) begunModelId = modelId = context.generationModelId?.trim()
-          || (await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: resumeHandle })).modelId
+        if (!importStage) {
+          const contextModelId = context.generationModelId?.trim() || ''
+          const resumedModelId = intent.operation === 'chapter-draft' && contextModelId
+            ? contextModelId
+            : (await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: resumeHandle }))?.modelId?.trim()
+          begunModelId = modelId = resumedModelId || contextModelId
+          if (resumedModelId) context.generationModelId = resumedModelId
+        }
         view = stored.nonReplayable && !importStage ? await transport.resume(projectSession, resumeHandle).catch((error: unknown) => {
           if (stored.plotOutline?.protocol === PLOT_OUTLINE_PROTOCOL && String((error as Error)?.message ?? error).includes('GENERATION_PLOT_OUTLINE_PREFIX_INVALID'))
             throw authorError(context.interfaceLocale, { note: writtenNote(plotOutlineSourceInvalidText(stored.plotOutline.sourceExpected.synopsis, workflowUiLocale(context))) })
           throw error
         }) : stored
       } else {
-        if (importStage) modelId = availableGenerationModelId(useLLMStore.getState().models, modelId) ?? routeModelId(selection.operation)
+        if (importStage) modelId = preferredImportModelId
         if (!modelId) throw new Error('GENERATION_MODEL_REQUIRED')
         begunModelId = modelId
         const parent = intent.continueDirectoryOperationId || restartHandle ? undefined : context.mainGenerationRootHandle
@@ -130,7 +179,11 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         const stored = await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', { slot: intent.importSlot, runId: view.handle.runId })
         if (!stored || stored.view.handle.runId !== view.handle.runId) throw new Error('GENERATION_IMPORT_CONTEXT_REQUIRED')
         context.data.importGenerationContext = stored.frozenContext
+        modelId = stored.modelId
         context.generationModelId = stored.modelId
+        context.data.importBlueprintRetryMode = stored.blueprintRetryMode
+      } else if (!intent.importSlot) {
+        context.data.importBlueprintRetryMode = undefined
       }
       await onRunOpened?.(context.mainGenerationRunHandle)
       if (context.cancelled) { await cancel(); throw new Error('GENERATION_WORKFLOW_CANCELLED') }
@@ -141,6 +194,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       })
       inner = await createMainOwnedGenerationRuntime({ runHandle: view.handle, onSnapshot }, transport)
       if (begunModelId) pinWorkflowModel(context, begunModelId)
+      else if (importRecovery) useWorkflowStore.getState().recordRunGenerationModel(context.runId, importRecovery.modelId)
     } catch (error) {
       unsubscribeReasoning?.(); unsubscribeReasoning = undefined; clearReasoning()
       if (openedView?.handle.epoch === projectSession.leaseId && openedView.status === 'running') {
@@ -151,6 +205,11 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       context.mainGenerationRunHandle = previousRun
       context.generationModelId = previousModelId
       context.data.importGenerationContext = previousImportContext
+      context.data.importBlueprintRetryMode = previousImportRetryMode
+      context.data.importRecoveryModelId = previousImportRecoveryModelId
+      modelId = previousLocalModelId
+      importOrdinal = previousImportOrdinal
+      importStage = previousImportStage
       throw error
     }
   }
@@ -163,6 +222,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
   const close = async () => {
     if (closed) return
     closed = true; clearInterval(cancellationTimer)
+    context.data.importRecoveryModelId = undefined
     unsubscribeReasoning?.(); unsubscribeProject(); clearReasoning()
     await cancelPromise
     await inner?.close()
@@ -186,11 +246,12 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
           view = receipt.run
           context.mainGenerationRunHandle = Object.freeze({ ...view.handle })
           context.mainGenerationRootHandle = Object.freeze({ ...view.handle })
-          const artifactId = receipt.outcome.receipt.visibleArtifact.artifactId
+          const outcome = backfillOutcomeUsage(receipt)
+          const artifactId = outcome.receipt.visibleArtifact.artifactId
           for (const snapshot of (view.candidates ?? view.artifacts).filter(snapshot => snapshot.artifactId === artifactId)) onSnapshot(snapshot)
-          if (receipt.outcome.receipt.diagnostics) callbacks.setGenerationActivity?.({ operation, diagnostics: receipt.outcome.receipt.diagnostics })
-          throwIfTerminalProviderFailure(receipt.outcome.receipt)
-          return receipt.outcome
+          if (outcome.receipt.diagnostics) callbacks.setGenerationActivity?.({ operation, diagnostics: outcome.receipt.diagnostics })
+          throwIfTerminalProviderFailure(outcome.receipt)
+          return outcome
         }
         const outcome = await inner!.execute(({ session: owned }) => owned.complete(task, { invocationNonce }))
         if (outcome.receipt.diagnostics) callbacks.setGenerationActivity?.({ operation, diagnostics: outcome.receipt.diagnostics })

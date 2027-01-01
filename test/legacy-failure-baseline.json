@@ -24,7 +24,7 @@
     "displayedErrorMessage": 3
   },
   "src/components/dialogs/use-directory-config-form.ts": {
-    "displayedErrorMessage": 8
+    "displayedErrorMessage": 7
   },
   "src/components/editor/ArchFileViewer.tsx": {
     "appErrorMessage": 5
@@ -99,7 +99,8 @@
     "displayedErrorMessage": 2
   },
   "src/components/stage/knowledge/use-knowledge-base.ts": {
-    "appErrorMessage": 8
+    "appErrorMessage": 8,
+    "authorOwned": 2
   },
   "src/components/stage/plot/use-plot-threads.ts": {
     "knownAppErrorMessage": 1
@@ -157,6 +158,9 @@
   "src/services/workflows/commands/generate-draft.command.ts": {
     "authorOwned": 3,
     "displayedErrorMessage": 1
+  },
+  "src/services/workflows/commands/import-novel.command.ts": {
+    "authorOwned": 2
   },
   "src/services/workflows/creative-workflow-launcher.ts": {
     "authorOwned": 1,

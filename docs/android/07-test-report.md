@@ -1,7 +1,7 @@
 # 测试报告（阶段 5）
 
-- 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
-- 测试日期：2026-12-31
+- 测试对象：分支 `feature/pagekin-android`（初始基线 `a9519dd`，2027-01-01 合并上游 master `ecee544`）
+- 测试日期：2027-01-01
 - 结论：**自动化冒烟 9 组 96 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,614,872 字节**（字体子集化前 64.9 MB），SHA-256 `ce742161867f90c5e15dbe43cd781794d5910be88154603ab07e618c06455b6d` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,670,621 字节**（字体子集化前 64.9 MB），SHA-256 `3a59f1d08a5850cb4b354096431db52e5e7ff4f9760d96b29e20fc9557108099` |
 | APK 内容抽查 | `unzip -l app-debug.apk`；`aapt2 dump permissions` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex`（`classes4.dex` 含 `NativeFsBridge`）；字体只有 8 个 woff2（`NotoSerifSC` 2.78 MB、`NotoSansSC` 2.04 MB、`LXGWWenKai` 1.66/1.63 MB、`Inter` 0.13/0.14 MB、`InstrumentSerif` 0.02 MB），无 `.ttf`；权限含 `READ_EXTERNAL_STORAGE(maxSdk 32)`、`WRITE_EXTERNAL_STORAGE(maxSdk 29)`、`MANAGE_EXTERNAL_STORAGE` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -57,6 +57,7 @@
 - 审稿报告面板：mock 审稿返回 1 条待核实 + 10 条检查通过；面板矩形 `{x:0, y:86, w:390, h:758}`，整屏铺满、无横向溢出；审稿完成后浮动「保存」按钮不再显示（此前会压住报告底部）。
 - 布局巡检：390×844 与 360×780 两档全部 19 项通过。360 宽时架构页头部两个按钮原本溢出 5px，已改为换行/等分；其余页面无溢出、无过小可点区域。
 - 蓝图页手机布局（390×844）：头部由 259px 降到 89px（装饰 `iii` 隐藏、小标题与主标题同行），操作区由 124px 三排降到 36px 单排，章节列表由 665px 视区内的 200px（40% 上限）扩到 669px 整屏；点开第 1 章后卡片 758px 高整屏显示、列表与头部 `display:none`，正文输入框宽 362px（满宽）、长文本自动撑高到 100px，卡片 `scrollWidth=390=clientWidth` 无横向溢出；点「← 列表」回到列表。360×780 下同样通过（列表 605px、卡片 694px）。
+- 上游同步（2027-01-01）：合并 `EthanYoQ/Pagekin` master `ecee544`（领先 201 个提交 / 333 个文件）。文本冲突只有 `src/components/stage/knowledge/StageKnowledge.tsx` 的 import 一行（保留 `ArrowLeft` 与上游的 `ChevronRight`、`failureText`），`package.json` 自动合并保留 `android:*` 脚本。上游新增 `node:crypto` 的 `scryptSync` 调用导致安卓构建 `MISSING_EXPORT`，已在 `mobile/runtime/node-shims.ts` 用 `@noble/hashes/scrypt` 补齐并导出；重建后 `tsc --noEmit` 通过，9 组冒烟 96/96 与相关 vitest 92/92 通过，字体、手机存储、蓝图单栏等移植改动均保留（知识库 `stage-kb-backrow`、蓝图 `is-reading` 等经测试验证）。
 - 字体子集：`pyftsubset`（GB2312 6763 汉字 + 标点 + 拉丁 + 假名）转 woff2 后，`public/fonts` 92 MB → **8.2 MB**；CSS 改为引用 woff2，页面渲染正常（测试全程无字体 404）。
 - 手机存储：知识库导入后 `window.__pagekinDebug.exists('/storage/imports') === false`，手机端 `Download/参考.txt` 原样保留；资料原文区宽度 390（满屏），列表列 `display:none`，返回按钮可见且可回到列表。
 - 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs`、`patch-field.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。

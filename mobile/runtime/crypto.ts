@@ -7,6 +7,7 @@ export const randomBytes = cryptoShim.randomBytes
 export const randomFillSync = cryptoShim.randomFillSync
 export const randomInt = cryptoShim.randomInt
 export const timingSafeEqual = cryptoShim.timingSafeEqual
+export const scryptSync = cryptoShim.scryptSync
 export const createCipheriv = cryptoShim.createCipheriv
 export const createDecipheriv = cryptoShim.createDecipheriv
 export const subtle = cryptoShim.subtle

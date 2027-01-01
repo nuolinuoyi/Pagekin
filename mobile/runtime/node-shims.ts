@@ -3,6 +3,7 @@ import { Buffer } from 'buffer'
 import { md5 as nobleMd5, sha1 as nobleSha1 } from '@noble/hashes/legacy'
 import { sha256 as nobleSha256, sha512 as nobleSha512 } from '@noble/hashes/sha2'
 import { hmac as nobleHmac } from '@noble/hashes/hmac'
+import { scrypt as nobleScrypt } from '@noble/hashes/scrypt'
 import * as pathModule from './path'
 
 type HashFn = (data: Uint8Array) => Uint8Array
@@ -79,6 +80,19 @@ function toBytes(data: string | Uint8Array, encoding?: BufferEncoding): Uint8Arr
 }
 
 export const cryptoShim = {
+  /** 与 Node 默认一致：N=16384、r=8、p=1、maxmem=32MB；上游用它给 API Key 做持久化的超时标记哈希 */
+  scryptSync: (
+    password: string | Uint8Array,
+    salt: string | Uint8Array,
+    keylen: number,
+    options?: { N?: number; r?: number; p?: number; maxmem?: number },
+  ): Buffer => Buffer.from(nobleScrypt(toBytes(password), toBytes(salt), {
+    N: options?.N ?? 16384,
+    r: options?.r ?? 8,
+    p: options?.p ?? 1,
+    dkLen: keylen,
+    maxmem: options?.maxmem ?? 32 * 1024 * 1024,
+  })),
   createHash: (algorithm: string): Hash => new Hash(algorithm),
   createHmac: (algorithm: string, key: string | Uint8Array): Hmac => new Hmac(algorithm, key),
   randomUUID: (): string => {

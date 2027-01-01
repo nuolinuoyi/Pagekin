@@ -12,11 +12,12 @@ import { filledBlueprintBridge } from '../../shared/blueprint-bridge-fields'
 import { GenerateDraftCommand, type GenerateDraftCommandOptions } from './commands/generate-draft.command'
 import type { SelectedCandidateDraft } from './chapter-materials'
 import { FinalizeChapterCommand, RunFinalizePostProcessCommand } from './commands/finalize-chapter.command'
+import type { FinalizationCommitSnapshot } from '../../shared/finalization-snapshot'
 import { retryFinalizationPublication } from '../finalization-client'
 import type { Locale } from '../../i18n/types'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { sameProjectPathKey } from '../../shared/project-session-context'
-import { finalizationContentRevision, type FinalizationSnapshot } from '../finalization-snapshot'
+import { finalizationContentRevision } from '../finalization-snapshot'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 import { requireWorkflowProjectSession, workflowMainProcessError } from './workflow-project-session'
 import { FINALIZE_POST_PROCESS_KEY } from './stage-notice'
@@ -26,6 +27,7 @@ import type { FinalizeOutcome } from '../../shared/finalization-gap'
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
 import { countDraftUnits, draftTargetUnitRange } from '../../shared/draft-units'
 import { WorkflowCancelledError } from './workflow-cancellation'
+import { isWorkflowConfirmationPause, WorkflowConfirmationPauseError } from './workflow-confirmation-pause'
 import { authorError, errorCodeOf, titledFallback } from '../../i18n/app-errors'
 import { AuthorError, note, type AuthorNote } from '../../shared/failure'
 import { errorLocaleForRun } from '../../i18n/core'
@@ -146,7 +148,8 @@ async function captureBatchFinalizationSnapshot(
   chapterTitle: string,
   projectPath: string,
   projectSession: ProjectSessionContext,
-): Promise<FinalizationSnapshot | undefined> {
+  expectedDraftContentHash: string,
+): Promise<FinalizationCommitSnapshot | undefined> {
   const resource = parseResourceUri(draftPath)
   if (resource?.kind !== 'draft') return undefined
   const draftId = resource.id
@@ -183,6 +186,7 @@ async function captureBatchFinalizationSnapshot(
       chapterTitle,
       content: draftContent,
       contentRevision: finalizationContentRevision(contentRevision),
+      expectedDraftContentHash,
     })
   } catch {
     return undefined
@@ -413,9 +417,23 @@ async function runOneBatchChapter(
 
   const existingFinalizationId = saved?.pendingFinalizationId ?? saved?.finalizationId
   if (!saved && countDraftUnits(draftContent) < draftTargetUnitRange(chapterWordsTarget).minimum) {
-    context.cancelled = true
-    const message = note('本章偏短，已保存草稿。请先核对，再继续自动定稿。', 'Short draft saved. Check this chapter before resuming auto-finalization.', '短めの草稿を保存しました。この章を確認してから自動確定を再開してください。')
-    throw new WorkflowCancelledError(localeText(uiLocale, '本章偏短，已保存草稿', 'Short draft saved.'), message)
+    const draftId = Number(context.data.draftId)
+    const pauseNotice = note(
+      '第 {chapterNumber} 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+      'Chapter {chapterNumber} draft is short and saved. Confirm before resuming auto-finalization.',
+      '第{chapterNumber}章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+      { chapterNumber },
+    )
+    throw new WorkflowConfirmationPauseError(
+      localeText(uiLocale, `第 ${chapterNumber} 章草稿偏短，已保存，待确认`, `Chapter ${chapterNumber} short draft saved; awaiting confirmation.`),
+      {
+        kind: 'short_draft',
+        chapterNumber,
+        batchId: progress.batchId,
+        ...(Number.isSafeInteger(draftId) ? { draftId } : {}),
+        notice: pauseNotice,
+      },
+    )
   }
   if (
     saved
@@ -430,14 +448,6 @@ async function runOneBatchChapter(
       savedDraft,
     )
   }
-  const snapshot = existingFinalizationId ? undefined : await captureBatchFinalizationSnapshot(
-    draftPath,
-    draftContent,
-    chapterNumber,
-    chapterInfo.title,
-    projectPath,
-    projectSession,
-  )
   throwIfCancelled(context, uiLocale)
 
   if (existingFinalizationId) {
@@ -450,16 +460,30 @@ async function runOneBatchChapter(
       }
     }
     if (!saved!.postProcessComplete) await finishPostProcess(saved!, existingFinalizationId, chapterInfo)
-  } else await new FinalizeChapterCommand({
-    draftPath,
-    draftContent,
-    chapterNumber,
-    chapterInfo,
-    stopOnPostProcessFailure: true,
-    skipBlueprintStateCheck: true,
-    eventSource: 'batch',
-    ...(snapshot ? { snapshot } : {}),
-  }).execute({ step, context, callbacks }).catch(translateBudgetFailure('auto_finalize'))
+  } else {
+    const expectedDraftContentHash = saved ? saved.contentHash : await hashAuthorText(draftContent)
+    const snapshot = await captureBatchFinalizationSnapshot(
+      draftPath,
+      draftContent,
+      chapterNumber,
+      chapterInfo.title,
+      projectPath,
+      projectSession,
+      expectedDraftContentHash,
+    )
+    throwIfCancelled(context, uiLocale)
+    await new FinalizeChapterCommand({
+      draftPath,
+      draftContent,
+      chapterNumber,
+      chapterInfo,
+      stopOnPostProcessFailure: true,
+      skipBlueprintStateCheck: true,
+      eventSource: 'batch',
+      expectedDraftContentHash,
+      ...(snapshot ? { snapshot } : {}),
+    }).execute({ step, context, callbacks }).catch(translateBudgetFailure('auto_finalize'))
+  }
 
   const finalized = await ipc.invokeWithProjectSession(projectSession, 'generation:read-batch', { batchId: progress.batchId })
   const finalizationId = finalized.completedChapters.find(item => item.chapterNumber === chapterNumber)?.finalizationId
@@ -544,7 +568,7 @@ export function createBatchChapterWorkflow(params: BatchChapterWorkflowParams): 
           callbacks,
           batchState,
         ).catch(async (error: unknown) => {
-          if (chapterNumber === endChapterNumber) await recordFinishedChapter(chapterNumber, projectPath, context)
+          if (chapterNumber === endChapterNumber && !isWorkflowConfirmationPause(error)) await recordFinishedChapter(chapterNumber, projectPath, context)
           else if (error instanceof AuthorError && error.cause === 'FINALIZED_CHARACTER_ID_RETIRED')
             throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('有角色被删了，这章的角色没更新。请再点「继续此批次」。', 'A character was deleted, so this chapter’s character states were not updated. Choose Continue this batch again.', '登場人物が削除されたため、この章の人物の状態は未更新です。もう一度「この一括執筆を続行」を選んでください。') })
           throw error
