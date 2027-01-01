@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { zipSync, strToU8 } from 'fflate'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist-android')
 const port = Number(process.env.SMOKE_PORT ?? 4195)
@@ -44,6 +45,7 @@ const installMock = initialGranted => {
       ...['Alarms', 'Android', 'Audiobooks', 'Browser', 'ColorOS', 'DCIM', 'Movies', 'Music', 'Notifications', 'Pictures', 'Podcasts', 'Recordings', 'Ringtones']
         .map(name => `/storage/emulated/0/${name}`),
     ],
+    rawFiles: new Map(),
     writes: [],
     reads: [],
     calls: [],
@@ -63,18 +65,22 @@ const installMock = initialGranted => {
       for (const [file, content] of state.files) {
         if (file.startsWith(prefix) && !file.slice(prefix.length).includes('/')) entries.push({ name: file.slice(prefix.length), dir: false, size: content.length, mtimeMs: 0 })
       }
+      for (const file of state.rawFiles.keys()) {
+        if (file.startsWith(prefix) && !file.slice(prefix.length).includes('/')) entries.push({ name: file.slice(prefix.length), dir: false, size: 1024, mtimeMs: 0 })
+      }
       return JSON.stringify({ ok: true, entries })
     },
     stat: p => JSON.stringify({
       ok: true,
-      exists: state.files.has(p) || state.dirs.includes(p) || p === state.root,
+      exists: state.files.has(p) || state.rawFiles.has(p) || state.dirs.includes(p) || p === state.root,
       dir: state.dirs.includes(p) || p === state.root,
-      size: state.files.has(p) ? state.files.get(p).length : 0,
+      size: state.files.has(p) ? state.files.get(p).length : (state.rawFiles.has(p) ? 1024 : 0),
       mtimeMs: 0,
     }),
     read: p => {
       state.reads.push(p)
       if (!state.granted) return JSON.stringify({ ok: false, error: 'NO_ACCESS' })
+      if (state.rawFiles.has(p)) return JSON.stringify({ ok: true, data: state.rawFiles.get(p) })
       if (!state.files.has(p)) return JSON.stringify({ ok: false, error: 'NOT_A_FILE' })
       return JSON.stringify({ ok: true, data: enc(state.files.get(p)) })
     },
@@ -229,6 +235,58 @@ try {
   const deviceFiles = await page.evaluate(() => [...window.__mockDevice.files.entries()])
   const written = deviceFiles.find(([p]) => p === '/storage/emulated/0/Download/导出测试.txt')
   check('真实目录收到导出文件', Boolean(written) && written[1] === '导出内容 abc', written ? `${written[0]} len=${written[1].length}` : JSON.stringify(deviceFiles.map(x => x[0])))
+
+  // Skill 导入：手机上的文件夹与 zip 压缩包（之前 zip 因 zlib 桩、文件夹因 device-out 无读穿透均报「无法读取所选的文件或文件夹 / 文件夹需含 SKILL.md」）
+  const skillMarkdown = '---\nname: my-skill\ndescription: 测试用写作 Skill\n---\n写的时候把句子收紧一点。'
+  const zipBase64 = Buffer.from(zipSync({
+    '我的Skill/SKILL.md': strToU8('---\nname: zip-skill\ndescription: 压缩包里的 Skill\n---\n写短句。'),
+    '我的Skill/notes.txt': strToU8('一些参考'),
+  })).toString('base64')
+  await page.evaluate(([markdown, zipData]) => {
+    const state = window.__mockDevice
+    state.dirs.push('/storage/emulated/0/Download/我的Skill')
+    state.files.set('/storage/emulated/0/Download/SKILL.md', markdown)
+    state.files.set('/storage/emulated/0/Download/我的Skill/SKILL.md', markdown)
+    state.files.set('/storage/emulated/0/Download/我的Skill/notes.txt', '附带的参考笔记')
+    state.rawFiles.set('/storage/emulated/0/Download/我的Skill.zip', zipData)
+  }, [skillMarkdown, zipBase64])
+  await page.locator('#pk-menu-btn').click({ timeout: 8000 })
+  await page.waitForTimeout(500)
+  await page.locator('.stage-spine .stage-row', { hasText: '设置' }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(1500)
+  await page.locator('.stage-set-pages').selectOption('skills')
+  await page.waitForTimeout(1000)
+  const skillDialogText = async () => (await page.locator('.pi-dialog, [role="dialog"]').first().innerText().catch(() => '')).replace(/\n+/g, ' | ')
+  const pickSkill = async (kindLabel, steps) => {
+    await page.getByRole('button', { name: '导入 Skill…' }).click({ timeout: 8000 })
+    await page.waitForTimeout(700)
+    await page.getByRole('button', { name: kindLabel, exact: true }).click({ timeout: 8000 })
+    await page.waitForTimeout(900)
+    for (const name of steps) {
+      await page.locator(`${PICKER} li`, { hasText: name }).first().click()
+      await page.waitForTimeout(500)
+    }
+    await page.locator(`${PICKER} button.pk-primary`).click()
+    await page.waitForTimeout(1400)
+  }
+  await pickSkill('选择文件', ['Download', '我的Skill.zip'])
+  const zipText = await skillDialogText()
+  check('手机上的 Skill 压缩包能读取并识别', zipText.includes('压缩包里的 Skill') && !zipText.includes('无法读取'), zipText.slice(0, 200))
+  await page.getByRole('button', { name: '安装', exact: true }).click({ timeout: 8000 })
+  await page.waitForTimeout(600)
+  await page.getByRole('button', { name: '确认', exact: true }).click({ timeout: 8000 })
+  await page.waitForTimeout(1800)
+  check('Skill 压缩包能安装成功', (await page.evaluate(() => document.body.innerText)).includes('zip-skill'))
+
+  await pickSkill('选择文件夹', ['Download', '我的Skill'])
+  const folderText = await skillDialogText()
+  check('手机上的 Skill 文件夹能读取并识别（device-out 读穿透）', folderText.includes('本机文件夹') && folderText.includes('测试用写作 Skill') && !folderText.includes('文件夹需含 SKILL.md'), folderText.slice(0, 220))
+  await page.getByRole('button', { name: '安装', exact: true }).click({ timeout: 8000 })
+  await page.waitForTimeout(600)
+  await page.getByRole('button', { name: '确认', exact: true }).click({ timeout: 8000 })
+  await page.waitForTimeout(1800)
+  check('Skill 文件夹能安装成功', (await page.evaluate(() => document.body.innerText)).includes('已安装「my-skill」'))
+  await shot('d05-skill-imported')
 
   // 未授权：先显示授权按钮，授权后列表自动刷新
   const context2 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'zh-CN', userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' })

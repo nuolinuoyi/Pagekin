@@ -16,9 +16,9 @@
 
 | 编号 | 功能 | 现象 | 原因 | 后续方向 |
 | --- | --- | --- | --- | --- |
-| B-1 | 导入旧项目 / 导入小说（zip） | 选择手机上文件已可用（`PagekinFs`），但 zip（`.ainovel` 归档、epub、docx）解压仍会失败 | `yauzl` 在 `mobile/runtime/yauzl.ts` 是桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`） | 用 `fflate`（已加入依赖）重写 zip 读取（文件已能由 `PagekinFs` 读入 VFS） |
+| B-1 | 导入旧项目 / 导入小说（zip） | 选择手机上文件已可用（`PagekinFs`）；**写作 Skill 的 zip 与文件夹导入已打通**（`fflate` 解压 + `device-out` 读穿透）；但 `yauzl` 路径（`.ainovel` 归档、epub、docx）解压仍会失败 | `yauzl` 在 `mobile/runtime/yauzl.ts` 仍是桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`）；`zlib` 已换成真实实现 | 用 `fflate`（已引入）重写 `yauzl` 的 `fromBuffer`（epub/docx），项目归档还需 `fromRandomAccessReader` |
 | B-2 | 桌面 → Android 数据迁移 | 手机存储可浏览、单个文件可直接读取（不落应用内副本），但还没有「导入整个 `.ai-novel` 目录」的入口 | 只有单文件选择，没有目录导入通道；设计见 `04-data-migration.md` | 用 `PagekinFs.list` 遍历目录并复制进 VFS，再走 `project:open` |
-| B-3 | 备份 / 导出 | 导出文本（Markdown/TXT）可写到手机目录（`device-out` 写穿透已通过 mock 测试）；项目归档（`.ainovel` zip）写入仍依赖未实现的归档链路 | zip 打包/读取未打通 | 同 B-1 |
+| B-3 | 备份 / 导出 | 导出文本（Markdown/TXT）可写到手机目录（`device-out` 写穿透已通过 mock 测试）；项目归档（`.ainovel` zip）写入仍依赖未实现的归档链路；导出目录的读穿透已补（选手机目录作 Skill 导入时能读真实内容） | 归档 zip 打包/读取（yauzl）未打通 | 同 B-1 |
 | B-4 | 网络代理设置 | 设置项可见，但原生 HTTP 桥不读取 HTTP 代理配置 | `HttpURLConnection` 默认走系统网络；没有连接项目代理配置 | 在 `NativeHttpBridge` 里按设置创建 `Proxy` 或使用 OkHttp；未实现 |
 | B-5 | MCP 服务 | 依赖 `child_process` 启动外部 MCP 进程 | 子进程 shim 不具备该能力 | Android 上需要内嵌 MCP 客户端或禁用；当前未实现 |
 | B-6 | ~~保存时机~~（已修复） | 原为“桌面依赖 `Ctrl+S`，Android 只有「保存」按钮”；现已加 3 秒自动保存（编辑器 Ctrl+S / 设定等页面点「保存」）、切后台补一次；IME 组合输入与弹窗打开时跳过 | 3 秒轮询是移动壳层补丁，不是原渲染层的状态机；保存失败会继续显示「未保存」，不会反复弹错误 | 若后续要更细粒度（如停止输入 0.8 秒再存、离开页面前存），可在渲染层加 debounce |

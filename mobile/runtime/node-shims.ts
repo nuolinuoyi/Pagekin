@@ -4,6 +4,7 @@ import { md5 as nobleMd5, sha1 as nobleSha1 } from '@noble/hashes/legacy'
 import { sha256 as nobleSha256, sha512 as nobleSha512 } from '@noble/hashes/sha2'
 import { hmac as nobleHmac } from '@noble/hashes/hmac'
 import { scrypt as nobleScrypt } from '@noble/hashes/scrypt'
+import { deflateSync as fflateDeflateSync, gunzipSync as fflateGunzipSync, gzipSync as fflateGzipSync, inflateSync as fflateInflateSync, unzlibSync as fflateUnzlibSync, zlibSync as fflateZlibSync } from 'fflate'
 import * as pathModule from './path'
 
 type HashFn = (data: Uint8Array) => Uint8Array
@@ -435,14 +436,37 @@ export class SimpleEventEmitter {
 
 export const eventsShim = { EventEmitter: SimpleEventEmitter, default: SimpleEventEmitter }
 
+let mCrcTable: Uint32Array | undefined
+
+function crc32(data: Uint8Array, initial = 0): number {
+  if (!mCrcTable) {
+    mCrcTable = new Uint32Array(256)
+    for (let index = 0; index < 256; index += 1) {
+      let value = index
+      for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+      mCrcTable[index] = value >>> 0
+    }
+  }
+  let crc = (initial ^ 0xffffffff) >>> 0
+  for (const byte of data) crc = (crc >>> 8) ^ mCrcTable[(crc ^ byte) & 0xff]
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+// 用 fflate 替换原来的直通桩：zip 导入（Skill / 项目存档）与 EPUB/DOCX 解析依赖真实的解压和 CRC 校验
 export const zlibShim = {
-  gunzipSync: (data: Uint8Array): Uint8Array => data,
-  gzipSync: (data: Uint8Array): Uint8Array => data,
-  inflateSync: (data: Uint8Array): Uint8Array => data,
-  deflateSync: (data: Uint8Array): Uint8Array => data,
-  inflateRawSync: (data: Uint8Array): Uint8Array => data,
-  deflateRawSync: (data: Uint8Array): Uint8Array => data,
-  crc32: (): number => 0,
+  gunzipSync: (data: Uint8Array): Uint8Array => fflateGunzipSync(data),
+  gzipSync: (data: Uint8Array): Uint8Array => fflateGzipSync(data),
+  inflateSync: (data: Uint8Array): Uint8Array => fflateUnzlibSync(data),
+  deflateSync: (data: Uint8Array): Uint8Array => fflateZlibSync(data),
+  inflateRawSync: (data: Uint8Array, options?: { maxOutputLength?: number }): Uint8Array => {
+    const output = fflateInflateSync(data)
+    if (options?.maxOutputLength !== undefined && output.length > options.maxOutputLength) {
+      throw new RangeError('ERR_BUFFER_TOO_LARGE')
+    }
+    return output
+  },
+  deflateRawSync: (data: Uint8Array): Uint8Array => fflateDeflateSync(data),
+  crc32,
 }
 
 export const workerThreadsShim = {

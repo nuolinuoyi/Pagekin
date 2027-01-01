@@ -1,5 +1,6 @@
 // 内存虚拟文件系统，用于在 Android WebView 中模拟 Node 文件系统语义，并持久化到 IndexedDB
-import { mirrorDeviceDelete, mirrorDeviceMkdir, mirrorDeviceRename, mirrorDeviceWrite } from './device-out'
+import { mirrorDeviceDelete, mirrorDeviceMkdir, mirrorDeviceRename, mirrorDeviceWrite, resolveDeviceOut } from './device-out'
+import { deviceFsList, deviceFsRead, deviceFsStat } from './device-fs'
 
 export type VfsKind = 'file' | 'dir' | 'symlink'
 
@@ -197,9 +198,26 @@ function touchDir(p: string): void {
   if (entry && entry.kind === 'dir') { entry.mtimeMs = now(); markDirty(p) }
 }
 
+/** 手机导出挂载（/storage/device-out/<id>）的读穿透：VFS 里没有的文件按真实目录补出来 */
+function deviceStatFor(p: string): VfsStat | null {
+  const real = resolveDeviceOut(p)
+  if (!real) return null
+  const info = deviceFsStat(real)
+  if (!info || !info.exists) return null
+  return {
+    kind: info.dir ? 'dir' : 'file',
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.mtimeMs,
+    mode: info.dir ? DEFAULT_DIR_MODE : DEFAULT_FILE_MODE,
+    ino: 0,
+  }
+}
+
 export function vfsExists(p: string): boolean {
   try {
-    return mEntries.has(resolveLinkExact(normalizePath(p)))
+    if (mEntries.has(resolveLinkExact(normalizePath(p)))) return true
+    return deviceStatFor(p) !== null
   } catch {
     return false
   }
@@ -256,7 +274,15 @@ export function vfsWriteFile(p: string, data: Uint8Array, options: { append?: bo
 export function vfsReadFile(p: string): Uint8Array {
   const target = resolveLink(normalizePath(p))
   const entry = mEntries.get(target)
-  if (!entry) throw vfsError('ENOENT', 'open', p)
+  if (!entry) {
+    const real = resolveDeviceOut(target)
+    const stat = deviceStatFor(target)
+    if (real && stat?.kind === 'file') {
+      const data = deviceFsRead(real)
+      if (data) return data
+    }
+    throw vfsError('ENOENT', 'open', p)
+  }
   if (entry.kind === 'dir') throw vfsError('EISDIR', 'read', p)
   if (entry.kind === 'symlink') throw vfsError('ENOENT', 'open', p)
   return entry.data
@@ -325,6 +351,14 @@ export function vfsReaddir(p: string): Array<{ name: string; isDir: boolean; isF
     if (rest.includes('/')) continue
     out.push({ name: rest, isDir: value.kind === 'dir', isFile: value.kind === 'file', isSymlink: value.kind === 'symlink' })
   }
+  const real = resolveDeviceOut(target)
+  if (real) {
+    const seen = new Set(out.map(item => item.name))
+    for (const item of deviceFsList(real) ?? []) {
+      if (seen.has(item.name)) continue
+      out.push({ name: item.name, isDir: item.dir, isFile: !item.dir, isSymlink: false })
+    }
+  }
   return out
 }
 
@@ -352,14 +386,14 @@ export function vfsRename(from: string, to: string): void {
 export function vfsLstat(p: string): VfsStat {
   const target = normalizePath(p)
   const entry = mEntries.get(target)
-  if (!entry) throw vfsError('ENOENT', 'lstat', p)
+  if (!entry) return deviceStatFor(target) ?? (() => { throw vfsError('ENOENT', 'lstat', p) })()
   return toStat(entry)
 }
 
 export function vfsStat(p: string): VfsStat {
   const target = resolveLink(normalizePath(p))
   const entry = mEntries.get(target)
-  if (!entry) throw vfsError('ENOENT', 'stat', p)
+  if (!entry) return deviceStatFor(target) ?? (() => { throw vfsError('ENOENT', 'stat', p) })()
   return toStat(entry)
 }
 
@@ -373,8 +407,9 @@ function toStat(entry: VfsEntry): VfsStat {
 
 export function vfsRealpath(p: string): string {
   const target = resolveLink(normalizePath(p))
-  if (!mEntries.has(target)) throw vfsError('ENOENT', 'realpath', p)
-  return target
+  if (mEntries.has(target)) return target
+  if (deviceStatFor(target)) return target
+  throw vfsError('ENOENT', 'realpath', p)
 }
 
 export function vfsSymlink(target: string, p: string): void {
