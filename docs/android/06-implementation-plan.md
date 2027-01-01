@@ -69,6 +69,7 @@
 27. 手机蓝图页「太拥挤」：装饰大字 `iii` + 大标题 + 5 个按钮换三排占去 259px，下面章节列表只分到 40% 高度（200px）与卡片各半截滚动 → 620px 以下重排：顶部压成一行（隐藏装饰字，小标题与「逐章规划」同行）、操作栏单排（写第 N 章 + AI 生成蓝图 + 更多，「AI 检查」「批量创作」收进「更多」菜单，隐藏说明文案）；正文改单栏——先看章节列表（整屏高度），点开一章后卡片整屏铺开、隐藏头部与列表，卡片顶栏带「← 列表」；「按指令微调本章」收进卡片更多菜单；输入框改为通栏、加大点按高度，修复 `.stage-bp-ctl` 负边距造成的 10px 横向溢出；`layout-fit.mjs` 增加 7 项蓝图布局断言。
 28. 跟上游 1.6.1：上游 `master` 从 `a9519dd` 走到 `ecee544`（201 个提交、333 个文件，含导入/定稿/知识库/批量定稿/模型探测/架构与蓝图对话框按轮选模型等）→ 把 `upstream/master` merge 进 `feature/pagekin-android`（不改 master、不 rebase 已推提交）；唯一文本冲突在 `StageKnowledge.tsx` 的 import 行（双方各加图标与 `failureText`，合并即可），`package.json` 自动合并保留 android 脚本；上游 `auto-reasoning-probe.ts` 新用 `node:crypto` 的 `scryptSync`，在 `mobile/runtime/node-shims.ts` 用 `@noble/hashes/scrypt` 补上（默认 N=16384/r=8/p=1/maxmem=32MB，与 Node 默认一致）并在 `mobile/runtime/crypto.ts` 导出，否则安卓构建报 `MISSING_EXPORT scryptSync`。合并后 `tsc`、9 组手机冒烟 96 项、相关 vitest 92 项全部通过，APK 重新 clean 打包。
 29. 手机「导入 Skill」选手机上的 zip 或含 SKILL.md 的文件夹报「无法读取所选的文件或文件夹 / 文件夹需含 SKILL.md」→ 两个根因：(1) `mobile/runtime/node-shims.ts` 的 `zlibShim` 是直通桩（`inflateRawSync` 原样返回、`crc32` 恒为 0），`safe-zip-reader` 的 CRC/长度校验必然失败 → 用 `fflate` 实现真实 inflate/deflate/gzip/crc32（`inflateRawSync` 支持 `maxOutputLength` 上限）；(2) 选手机文件夹时返回的是 `device-out` 导出挂载路径，VFS 只做写穿透、读不到真实目录内容 → `vfs.ts` 对 `/storage/device-out/<id>` 增加读穿透：`exists/stat/lstat/readFile/readdir/realpath` 在 VFS 缺失时回退 `PagekinFs`。`device-files.mjs` 增加 4 项验证（Skill zip 读取+安装、Skill 文件夹读取+安装）。
+30. 新建写作 Skill 保存后卡片报「不能用：附带文件已损坏」，以及项目便携存档（`.ainovel`）导出/恢复失败、EPUB/DOCX zip 仍不可读 → (1) `mobile/runtime/fs.ts` 的 `openSync` 只接受字符串 flags，上游用数字标志（`O_RDONLY|O_NOFOLLOW|O_NONBLOCK`）时 `flags.includes` 抛 TypeError，被 `readInstalledWritingSkillBundleSnapshotSync` 捕获当成交付文件损坏；补 `O_NONBLOCK/O_DIRECTORY/O_NOFOLLOW/O_CLOEXEC` 常量并在 `openSync` 用 `flagsToText` 转换；同时支持 `{bigint:true}` 的 BigInt Stats（`statSync/lstatSync/fstatSync/promises/FileHandle.stat`）、真硬链接 `vfsLink`（含 `device-out` 写穿透）、回调式 `fs.read`、`FileHandle.write(buffer, offset, length, position)`；(2) `mobile/runtime/yauzl.ts` 用 `fflate` 重写：解析 EOCD/中央目录（含 ZIP64、extra fields）、`fromBuffer` / `fromRandomAccessReader`、懒加载 entry 事件、`openReadStream` 解压（stored/deflate）并提供 `on('data')` 与 `for await`；`node-shims.ts` 的 `Readable` 补 `Readable.from` 与 `Symbol.asyncIterator`；(3) `portable-export-host` 在 Android 不可用（`worker_threads` 不可用、`SharedArrayBuffer` 未定义），新增 `mobile/runtime/portable-export-host.ts` 用回环端口在进程内跑 `runPortableExportJob`，`vite.android.config.ts` 的模块覆盖匹配 `../services/xxx` 并映射该模块；(4) 新增 `mobile/smoke/archive.mjs`（7 项）：新建 Skill 不再损坏、导出本地存档成功并落盘、从本地存档恢复副本成功并生成新目录。
 
 未解决的阻塞：无（当前测试脚本全部通过；但受环境限制，无真机/模拟器验证）。
 
@@ -78,7 +79,7 @@
 
 已交付：
 
-- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,676,149 字节**，SHA-256 `d05fb0ccdab7c6535066fa2e9ddbe724cc9e00697795529c006055d196b38393`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
+- 调试 APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**15,686,604 字节**，SHA-256 `bf7df1abb02112a45180f5835ffbc847bb96e62074768c6f63ece03b9ff07059`（构建命令见 [`09-build-guide.md`](09-build-guide.md)；APK 为构建产物，未提交进仓库）。
 - 文档：`00-README.md`（索引）、`01` 审计、`02` 选型、`03` 架构、`04` 数据迁移、`05` 功能映射、`06` 本文件、`07` 测试报告、`08` 已知问题、`09` 构建说明。
 - 测试证据：`docs/android/evidence/`（38 张截图）+ `07-test-report.md` 中的断言结果。
 

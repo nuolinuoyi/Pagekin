@@ -24,8 +24,8 @@
 | 17 | 分工模型 / 默认模型 | `stage/settings`、`config.json` | 同 15 | 可用 | 原代码 | 已迁移·待真机验证 | 设置页分区可见（`shell.mjs`、`model-config.mjs` 截图），交互未逐项回归 |
 | 18 | 提示词模板 / 写作 Skills | `stage/settings`、skills 目录 | fs | 可用 | VFS | 已迁移·待真机验证 | 设置分区可见，未回归 |
 | 19 | 网络代理设置 | settings、`applySavedNetworkProxy` | 系统代理/Chromium | 不可用 | **未实现**：HttpURLConnection 走系统网络，不读取项目的 HTTP 代理配置 | 未迁移 | 已知问题 |
-| 20 | 导入旧项目 / 导入小说（zip、桌面 `project.db`） | `import-controller`、`yauzl` | `yauzl`、原生文件对话框 | 部分 | 手机存储文件选择已可用（`PagekinFs`）；`yauzl` 仍为桩（抛 `YAUZL_NOT_SUPPORTED_ON_ANDROID`），zip 解压不可用 | 部分迁移 | 文件选择已验证；zip 解压仍失败（已知问题） |
-| 21 | 项目备份 / 导出 | `backup`、`project-backup` | zip、文件对话框 | 部分 | 导出文本可写到手机目录（`device-out` 写穿透）；保存对话框改为目录+文件名选择；归档 zip 未打通 | 部分 | `device-files.mjs` 验证了手机目录 rewrite 成功；归档未验证（已知问题） |
+| 20 | 导入旧项目 / 导入小说（zip、桌面 `project.db`） | `import-controller`、`yauzl` | `yauzl`、原生文件对话框 | 部分 | 手机存储文件选择已可用（`PagekinFs`）；`mobile/runtime/yauzl.ts` 已用 fflate 重写（ZIP64/data descriptor/stored+deflate），EPUB/DOCX/项目归档的 zip 读取可用；整目录「桌面 → Android 数据迁移」入口仍缺（B-2） | 部分迁移 | 归档导出/恢复端到端通过；EPUB/DOCX 仅验证到 zip 层与隔离用例 |
+| 21 | 项目备份 / 导出 | `backup`、`project-backup` | zip、文件对话框 | 可用 | 导出文本可写到手机目录（`device-out` 写穿透）；保存对话框改为目录+文件名选择；项目便携存档（`.ainovel`）导出与「恢复副本」均可用（进程内导出宿主，无 worker/SAB） | 已迁移·待真机验证 | `archive.mjs` 验证导出成功、存档落盘、恢复出新副本目录 |
 | 22 | 数据迁移（桌面 → Android） | 无（原仅桌面） | 桌面文件导入 | 未实现 | 设计见 `04-data-migration.md`；单文件可由手机存储直接读取，但没有整目录导入/迁移入口 | 未迁移 | 已知问题 |
 | 23 | 回收站 / 删除作品 | `stage` 相关 | SQLite、fs | 可用 | 原代码 | 已迁移·待真机验证 | 构建通过，未回归 |
 | 24 | 外观 / 主题 / 字号 | settings、`cli/theme` | CSS 变量 | 可用 | 原代码 + 安全区适配 | 已迁移·待真机验证 | 页面渲染正常，缩放快捷键在移动端无键盘 |
@@ -43,4 +43,4 @@
 ## 说明
 
 - 「已迁移·待真机验证」指：在原渲染层 + 原主进程逻辑上跑通（在 Chromium 手机仿真里出现了对应页面/通道），但本次环境没有 Android 真机/模拟器（无 KVM），**不能**声称真机已通过。
-- 未迁移功能全部是桌面专属（托盘、窗口控制、更新器）或依赖尚未接通的原生能力（SAF 文件选择、zip 解压、代理、MCP），没有为了「看起来全绿」而造假实现。
+- 未迁移功能全部是桌面专属（托盘、窗口控制、更新器）或依赖尚未接通的原生能力（SAF 文件选择、代理、MCP），没有为了「看起来全绿」而造假实现。

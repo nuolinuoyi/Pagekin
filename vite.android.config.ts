@@ -69,6 +69,7 @@ const aliases = [
 function mobileModuleOverrides(): import('vite').Plugin {
   const overrides: Record<string, string> = {
     'project-sqlite-host': runtime('project-sqlite-host.ts'),
+    'portable-export-host': runtime('portable-export-host.ts'),
     'vector-store': runtime('vector-store.ts'),
     'lance-database': runtime('lance-database.ts'),
   }
@@ -77,7 +78,7 @@ function mobileModuleOverrides(): import('vite').Plugin {
     enforce: 'pre',
     resolveId(source: string, importer?: string) {
       if (!importer || !importer.includes('/electron/')) return null
-      const match = source.match(/^(?:\.\.?\/)+([a-z0-9-]+)$/)
+      const match = source.match(/^(?:\.\.?\/)+(?:[a-z0-9-]+\/)*([a-z0-9-]+)$/)
       if (!match) return null
       const target = overrides[match[1]]
       return target ?? null

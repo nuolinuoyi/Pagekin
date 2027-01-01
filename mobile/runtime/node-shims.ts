@@ -516,9 +516,29 @@ export const httpShim = {
 export const streamShim = {
   Readable: class Readable extends SimpleEventEmitter {
     destroyed = false
+    private mSource: AsyncIterator<unknown> | null = null
+
+    constructor(source?: AsyncIterable<unknown>) {
+      super()
+      if (source) this.mSource = source[Symbol.asyncIterator]()
+    }
+
+    static from(source: AsyncIterable<unknown>): Readable {
+      return new Readable(source)
+    }
+
     push(): boolean { return true }
     destroy(): void { this.destroyed = true }
     pipe(dest: unknown): unknown { return dest }
+
+    async *[Symbol.asyncIterator](): AsyncGenerator<unknown> {
+      if (!this.mSource) return
+      while (!this.destroyed) {
+        const step = await this.mSource.next()
+        if (step.done) return
+        yield step.value
+      }
+    }
   },
   Writable: class Writable extends SimpleEventEmitter {
     destroyed = false

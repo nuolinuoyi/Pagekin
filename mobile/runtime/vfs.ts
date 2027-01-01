@@ -451,6 +451,21 @@ export function vfsCopyFile(from: string, to: string): void {
   vfsWriteFile(to, data)
 }
 
+/** 硬链接：两个路径共享同一条目录项（同 inode），项目归档发布时用 linkSync 保证原子性与身份一致 */
+export function vfsLink(from: string, to: string): void {
+  const src = normalizePath(from)
+  const dst = normalizePath(to)
+  const entry = mEntries.get(src)
+  if (!entry) throw vfsError('ENOENT', 'link', from)
+  if (entry.kind === 'dir') throw vfsError('EPERM', 'link', from)
+  if (mEntries.has(dst)) throw vfsError('EEXIST', 'link', to)
+  parentDir(dst, 'link')
+  mEntries.set(dst, entry)
+  markDirty(dst)
+  touchDir(dirnameOf(dst))
+  if (entry.kind === 'file') mirrorDeviceWrite(dst, entry.data)
+}
+
 export function vfsTruncate(p: string, len: number): void {
   const target = normalizePath(p)
   const entry = mEntries.get(target)

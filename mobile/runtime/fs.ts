@@ -1,7 +1,7 @@
 // 将虚拟文件系统包装成 node:fs 兼容接口
 import { Buffer } from 'buffer'
 import {
-  dirnameOf, normalizePath, vfsChmod, vfsCopyFile, vfsCp, vfsExists, vfsLstat, vfsMkdir, vfsMkdtemp,
+  dirnameOf, normalizePath, vfsChmod, vfsCopyFile, vfsCp, vfsExists, vfsLink, vfsLstat, vfsMkdir, vfsMkdtemp,
   vfsReadFile, vfsReaddir, vfsReadlink, vfsRealpath, vfsRename, vfsRm, vfsRmdir, vfsStat, vfsSymlink,
   vfsTruncate, vfsUnlink, vfsUtimes, vfsWriteFile,
 } from './vfs'
@@ -74,6 +74,7 @@ export const constants = {
   F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1,
   COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4,
   O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_TRUNC: 512, O_APPEND: 1024,
+  O_NONBLOCK: 2048, O_DIRECTORY: 65536, O_NOFOLLOW: 131072, O_CLOEXEC: 524288,
   S_IFMT: 0o170000, S_IFDIR: 0o040000, S_IFREG: 0o100000, S_IFLNK: 0o120000,
 }
 
@@ -163,28 +164,53 @@ export function appendFileSync(p: PathLike, data: string | Uint8Array, options?:
   vfsWriteFile(path, merged, { mode: opts.mode })
 }
 
-export function statSync(p: PathLike, options?: { throwIfNoEntry?: boolean; bigint?: boolean }): Stats | undefined {
+interface StatOptions { throwIfNoEntry?: boolean; bigint?: boolean }
+
+/** 上游不少模块用 { bigint: true } 做同文件/同目录身份比较（size/nlink/ino/mtimeNs 都按 BigInt 比） */
+function toBigIntStats(stat: { kind: 'file' | 'dir' | 'symlink'; size: number; mtimeMs: number; ctimeMs: number; mode: number; ino: number }): Stats {
+  const stats = new Stats(stat)
+  Object.assign(stats, {
+    dev: 1n,
+    ino: BigInt(stat.ino),
+    nlink: 1n,
+    rdev: 0n,
+    uid: 10000n,
+    gid: 10000n,
+    blksize: 4096n,
+    size: BigInt(stat.size),
+    blocks: BigInt(Math.ceil(stat.size / 512)),
+    mtimeNs: BigInt(Math.round(stat.mtimeMs * 1e6)),
+    atimeNs: BigInt(Math.round(stat.mtimeMs * 1e6)),
+    ctimeNs: BigInt(Math.round(stat.ctimeMs * 1e6)),
+    birthtimeNs: BigInt(Math.round(stat.ctimeMs * 1e6)),
+  })
+  return stats
+}
+
+function buildStats(stat: { kind: 'file' | 'dir' | 'symlink'; size: number; mtimeMs: number; ctimeMs: number; mode: number; ino: number }, bigint: boolean): Stats {
+  return bigint ? toBigIntStats(stat) : new Stats(stat)
+}
+
+export function statSync(p: PathLike, options?: StatOptions): Stats | undefined {
   try {
-    const stat = vfsStat(toPath(p))
-    return new Stats(stat)
+    return buildStats(vfsStat(toPath(p)), Boolean(options?.bigint))
   } catch (error) {
     if (options?.throwIfNoEntry === false && (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
 }
 
-export function lstatSync(p: PathLike, options?: { throwIfNoEntry?: boolean }): Stats | undefined {
+export function lstatSync(p: PathLike, options?: StatOptions): Stats | undefined {
   try {
-    const stat = vfsLstat(toPath(p))
-    return new Stats(stat)
+    return buildStats(vfsLstat(toPath(p)), Boolean(options?.bigint))
   } catch (error) {
     if (options?.throwIfNoEntry === false && (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
 }
 
-export function fstatSync(fd: number): Stats {
-  return new Stats(vfsLstat(openFdPath(fd)))
+export function fstatSync(fd: number, options?: StatOptions): Stats {
+  return buildStats(vfsLstat(openFdPath(fd)), Boolean(options?.bigint))
 }
 
 export function readdirSync(p: PathLike, options?: { withFileTypes?: boolean } | BufferEncoding): unknown {
@@ -234,7 +260,7 @@ export function symlinkSync(target: PathLike, p: PathLike): void {
 }
 
 export function linkSync(from: PathLike, to: PathLike): void {
-  vfsCp(toPath(from), toPath(to), false)
+  vfsLink(toPath(from), toPath(to))
 }
 
 export function readlinkSync(p: PathLike): string {
@@ -272,21 +298,23 @@ function openFdPath(fd: number): string {
   return record.path
 }
 
-export function openSync(p: PathLike, flags = 'r', mode = 0o644): number {
+export function openSync(p: PathLike, flags: string | number = 'r', mode = 0o644): number {
+  // 上游不少代码用数字位标志（O_RDONLY | O_NOFOLLOW | O_DIRECTORY），这里统一转成文本模式
+  const flagText = typeof flags === 'number' ? flagsToText(flags) : flags
   const path = normalizePath(toPath(p))
-  const creates = flags.includes('w') || flags.includes('a') || flags.includes('+')
+  const creates = flagText.includes('w') || flagText.includes('a') || flagText.includes('+')
   const exists = vfsExists(path)
-  if (exists && flags.includes('x')) throw encodeError('EEXIST', 'open', path)
+  if (exists && flagText.includes('x')) throw encodeError('EEXIST', 'open', path)
   if (!exists) {
     if (!creates) throw encodeError('ENOENT', 'open', path)
     vfsWriteFile(path, new Uint8Array(0), { mode })
   }
-  if (flags.startsWith('w')) vfsWriteFile(path, new Uint8Array(0), { mode })
+  if (flagText.startsWith('w')) vfsWriteFile(path, new Uint8Array(0), { mode })
   const fd = mNextFd
   mNextFd += 1
-  const append = flags.startsWith('a')
+  const append = flagText.startsWith('a')
   const existing = append ? vfsReadFile(path) : new Uint8Array(0)
-  mFds.set(fd, { path, flags, position: 0, buffer: append ? new Uint8Array(existing) : undefined })
+  mFds.set(fd, { path, flags: flagText, position: 0, buffer: append ? new Uint8Array(existing) : undefined })
   return fd
 }
 
@@ -306,6 +334,23 @@ export function readSync(fd: number, buffer: Uint8Array, offset = 0, length = bu
   buffer.set(available, offset)
   if (position === null || position === undefined) record.position = start + available.length
   return available.length
+}
+
+/** 回调式 read（portable-project-archive 的归档读取用它按位置取块） */
+export function read(
+  fd: number,
+  buffer: Uint8Array,
+  offset: number,
+  length: number,
+  position: number | null,
+  callback: (error: Error | null, bytesRead: number, buffer: Uint8Array) => void,
+): void {
+  try {
+    const bytesRead = readSync(fd, buffer, offset, length, position)
+    queueMicrotask(() => callback(null, bytesRead, buffer))
+  } catch (error) {
+    queueMicrotask(() => callback(error instanceof Error ? error : new Error(String(error)), 0, buffer))
+  }
 }
 
 export function writeSync(fd: number, data: string | Uint8Array, offsetOrPosition?: number, lengthOrEncoding?: number | BufferEncoding, position?: number): number {
@@ -490,8 +535,8 @@ const promises = {
   mkdir: async (p: PathLike, options?: { recursive?: boolean; mode?: number }): Promise<string | undefined> => mkdirSync(p, options),
   mkdtemp: async (prefix: PathLike): Promise<string> => mkdtempSync(prefix),
   readdir: async (p: PathLike, options?: { withFileTypes?: boolean }): Promise<unknown> => readdirSync(p, options),
-  stat: async (p: PathLike): Promise<Stats> => statSync(p) as Stats,
-  lstat: async (p: PathLike): Promise<Stats> => lstatSync(p) as Stats,
+  stat: async (p: PathLike, options?: StatOptions): Promise<Stats> => statSync(p, options) as Stats,
+  lstat: async (p: PathLike, options?: StatOptions): Promise<Stats> => lstatSync(p, options) as Stats,
   realpath: async (p: PathLike): Promise<string> => realpathSync(p),
   rm: async (p: PathLike, options?: { recursive?: boolean; force?: boolean }): Promise<void> => rmSync(p, options),
   rmdir: async (p: PathLike, options?: { recursive?: boolean }): Promise<void> => rmdirSync(p, options),
@@ -551,28 +596,32 @@ function makeFileHandle(fd: number): FileHandleLike {
     read: async (buffer: Uint8Array, offset = 0, length = buffer.length - offset, position: number | null = null) => ({
       bytesRead: readSync(fd, buffer, offset, length, position),
     }),
-    write: async (buffer: Uint8Array) => ({ bytesWritten: writeSync(fd, buffer, 0, buffer.length) }),
+    write: async (buffer: Uint8Array, offset = 0, length = buffer.length - offset, position: number | null = null) => ({
+      bytesWritten: writeSync(fd, buffer, offset, length, position),
+    }),
     writeFile: async (data: string | Uint8Array, options?: BufferEncoding | WriteOptions): Promise<void> => { writeFileSync(fd, data, options) },
     readFile: async (options?: BufferEncoding | ReadOptions): Promise<unknown> => readFileSync(fd, options),
     sync: async (): Promise<void> => { fsyncSync(fd) },
     close: async (): Promise<void> => { closeSync(fd) },
-    stat: async (): Promise<Stats> => fstatSync(fd),
+    stat: async (options?: StatOptions): Promise<Stats> => fstatSync(fd, options),
     truncate: async (len = 0): Promise<void> => { ftruncateSync(fd, len) },
   }
 }
 
 function flagsToText(flags: number): string {
   const base = flags & 3
-  if (base === constants.O_WRONLY) return (flags & constants.O_APPEND) ? 'a' : 'w'
-  if (base === constants.O_RDWR) return (flags & constants.O_APPEND) ? 'a+' : 'r+'
-  return 'r'
+  const append = (flags & constants.O_APPEND) !== 0
+  const exclusive = (flags & constants.O_EXCL) !== 0
+  if (base === constants.O_RDONLY) return 'r'
+  if (base === constants.O_WRONLY) return `${append ? 'a' : 'w'}${exclusive ? 'x' : ''}`
+  return `${append ? 'a' : 'w'}${exclusive ? 'x' : ''}+`
 }
 
 const fsDefault = {
   Stats, Dirent, constants, promises, createReadStream, createWriteStream, watch, opendirSync, exists,
   existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync, statSync, lstatSync, fstatSync,
   readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync, renameSync, copyFileSync, cpSync, symlinkSync, linkSync,
-  readlinkSync, chmodSync, utimesSync, truncateSync, accessSync, openSync, closeSync, readSync, writeSync, fsyncSync,
+  readlinkSync, chmodSync, utimesSync, truncateSync, accessSync, openSync, closeSync, readSync, writeSync, fsyncSync, read,
   fdatasyncSync, fchmodSync, ftruncateSync, fchownSync,
 }
 

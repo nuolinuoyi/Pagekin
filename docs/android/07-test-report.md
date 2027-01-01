@@ -2,7 +2,7 @@
 
 - 测试对象：分支 `feature/pagekin-android`（初始基线 `a9519dd`，2027-01-01 合并上游 master `ecee544`）
 - 测试日期：2027-01-01
-- 结论：**自动化冒烟 9 组 100 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+- 结论：**自动化冒烟 10 组 107 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,676,149 字节**（字体子集化前 64.9 MB），SHA-256 `d05fb0ccdab7c6535066fa2e9ddbe724cc9e00697795529c006055d196b38393` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,686,604 字节**（字体子集化前 64.9 MB），SHA-256 `bf7df1abb02112a45180f5835ffbc847bb96e62074768c6f63ece03b9ff07059` |
 | APK 内容抽查 | `unzip -l app-debug.apk`；`aapt2 dump permissions` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex`（`classes4.dex` 含 `NativeFsBridge`）；字体只有 8 个 woff2（`NotoSerifSC` 2.78 MB、`NotoSansSC` 2.04 MB、`LXGWWenKai` 1.66/1.63 MB、`Inter` 0.13/0.14 MB、`InstrumentSerif` 0.02 MB），无 `.ttf`；权限含 `READ_EXTERNAL_STORAGE(maxSdk 32)`、`WRITE_EXTERNAL_STORAGE(maxSdk 29)`、`MANAGE_EXTERNAL_STORAGE` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -43,6 +43,7 @@
 | `mobile/smoke/review.mjs` | 本地 mock 模型返回结构化审稿 JSON → 正文页点「AI 审稿」→ 审稿报告面板打开；校验面板宽度等于视口、无横向溢出元素、浮动保存按钮已隐藏 | 4 | **4/4 通过** |
 | `mobile/smoke/device-files.mjs` | 注入 mock `window.PagekinFs`：知识库「导入创作资料」→ 选择面板**默认就在手机存储** `/storage/emulated/0` → 进 `Download` 选 `参考.txt` → 导入成功；确认应用内 `/storage/imports` 不存在（不落副本）、手机原文件仍在；点开资料原文区单栏铺满（390 宽）并可返回列表；`dialog:select-export-directory` 默认手机存储 → 选 `Download` → 返回授权 → `fs:grant-write-file` 写文件 → mock 真实目录收到文件；未授权场景显示授权按钮与提示、授权后自动列出目录；新建作品弹窗内的目录列表用触摸序列上滑，`scrollTop`=197（可滑动）；设置 → 写作 Skills → 导入 Skill：选手机上的 `我的Skill.zip` 能识别「压缩包里的 Skill」并安装成功，选手机上含 SKILL.md 的 `我的Skill` 文件夹能识别并安装成功（zip 解压与 device-out 读穿透） | 26 | **26/26 通过** |
 | `mobile/smoke/layout-fit.mjs` | 全页布局巡检（390×844 与 360×780 各跑一次）：书库、新建作品对话框、设定、目录抽屉、设置、设定/架构/蓝图/正文四个阶段、命令面板、章节更多菜单、长文本编辑器；逐页检查横向溢出、被裁切文本、过小可点区域、保存按钮压住其它控件；蓝图页新建 3 章后校验：头部 ≤100px（89）、操作栏单排 ≤44px（36）、默认只显示列表、点开章节后卡片整屏（758/694 高）且列表与头部收起、无横向溢出、返回列表 | 19 | **19/19 通过** |
+| `mobile/smoke/archive.mjs` | 设置 → 写作 Skills → 新建 Skill → 保存：卡片出现且不显示「不能用：附带文件已损坏」；设置 → 项目备份 → 导出本地存档（保存面板默认 `/storage/projects`）→ 提示「本地存档已导出」且 `.ainovel` 落盘；从本地存档恢复副本 → 选存档与目标目录 → 提示「已恢复新副本：/storage/projects/存档测试-恢复副本」 | 7 | **7/7 通过** |
 
 ### 3.1 关键观测（来自脚本输出）
 
@@ -59,6 +60,9 @@
 - 蓝图页手机布局（390×844）：头部由 259px 降到 89px（装饰 `iii` 隐藏、小标题与主标题同行），操作区由 124px 三排降到 36px 单排，章节列表由 665px 视区内的 200px（40% 上限）扩到 669px 整屏；点开第 1 章后卡片 758px 高整屏显示、列表与头部 `display:none`，正文输入框宽 362px（满宽）、长文本自动撑高到 100px，卡片 `scrollWidth=390=clientWidth` 无横向溢出；点「← 列表」回到列表。360×780 下同样通过（列表 605px、卡片 694px）。
 - 上游同步（2027-01-01）：合并 `EthanYoQ/Pagekin` master `ecee544`（领先 201 个提交 / 333 个文件）。文本冲突只有 `src/components/stage/knowledge/StageKnowledge.tsx` 的 import 一行（保留 `ArrowLeft` 与上游的 `ChevronRight`、`failureText`），`package.json` 自动合并保留 `android:*` 脚本。上游新增 `node:crypto` 的 `scryptSync` 调用导致安卓构建 `MISSING_EXPORT`，已在 `mobile/runtime/node-shims.ts` 用 `@noble/hashes/scrypt` 补齐并导出；重建后 `tsc --noEmit` 通过，9 组冒烟 96/96 与相关 vitest 92/92 通过，字体、手机存储、蓝图单栏等移植改动均保留（知识库 `stage-kb-backrow`、蓝图 `is-reading` 等经测试验证）。
 - 写作 Skill 手机导入：zip 选择后弹出检查卡（名称 `zip-skill`、来源 `我的Skill.zip`），点「安装 → 确认」后出现「已安装「zip-skill」」；文件夹选择后弹出检查卡（`my-skill`、本机文件夹 `我的Skill`、含附带文件），安装后出现「已安装「my-skill」」。修复前这两种分别报 `无法读取所选的文件或文件夹` 与 `文件夹需含 SKILL.md`。
+- 新建写作 Skill：修复前保存后列表卡片显示「不能用：附带文件已损坏」（`readInstalledWritingSkillBundleSnapshotSync` 因 `openSync` 收到数字 flags 抛错被当成 damaged）；修复后卡片正常出现且无损坏提示。
+- 项目便携存档：导出提示「本地存档已导出：7ea787d3…fdc0」，`/storage/projects/存档测试.ainovel` 落盘（本地 Python `zipfile` 复核：5 个条目、`testzip()` 通过，4 个 payload + manifest）；「从本地存档恢复副本」提示「已恢复新副本：/storage/projects/存档测试-恢复副本」，列表多出该目录。
+- yauzl 兼容层隔离验证：用 esbuild 打包 `mobile/runtime/yauzl.ts`，对真实样例 `sample.epub`（4 条，含 stored `mimetype` 与 deflate 章节）、`sample.docx`（`word/document.xml`）、`stored.zip` 逐条读取：条目名、压缩方式、解压后长度与内容均正确；`on('data')/on('end')` 与 `for await` 两种流消费方式都通过。项目归档的真实导出包还走了 `fromRandomAccessReader` + 流式写回，由 `archive.mjs` 端到端覆盖。
 - 字体子集：`pyftsubset`（GB2312 6763 汉字 + 标点 + 拉丁 + 假名）转 woff2 后，`public/fonts` 92 MB → **8.2 MB**；CSS 改为引用 woff2，页面渲染正常（测试全程无字体 404）。
 - 手机存储：知识库导入后 `window.__pagekinDebug.exists('/storage/imports') === false`，手机端 `Download/参考.txt` 原样保留；资料原文区宽度 390（满屏），列表列 `display:none`，返回按钮可见且可回到列表。
 - 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs`、`patch-field.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
@@ -88,6 +92,9 @@
 | 19 | 「生成故事架构」角色名单步骤在真机上失败：进度到 1/5 报「模型返回了无法直接使用的格式」，红字「生成的 角色名单无效，没有保存角色。请重新生成。」 | 内建角色规划模板仍写着旧输出约定（`顶层必须包含 "schemaVersion": 1 与 "entries": [...]`），与运行时追加的清单合同 `{"slots":[...]}`（只允许该顶层键、每项只允许 5 个字段）冲突；模型照模板吐出形如 `{schemaVersion, entries}` 的合法 JSON，`decodeCharacterIdentityManifest` 因缺少 `slots` 拒收；RunCard 看到的是合法 JSON，所以显示通用的「无法直接使用的格式」+ 原始输出 | `builtin-prompt-templates.ts`（zh）与 `prompt-language.ts`（en）的 `character_dynamics` 模板删掉旧 `schemaVersion`/`entries` 约定，改为「对象结构与字段以随本步骤追加的不可变 JSON 合同为准，不要添加合同之外的字段或额外包裹层」；`prompt-local-qwen-contract.test.ts` 去掉对旧字段的断言并加反向回归（模板不得再出现 `schemaVersion`/`entries` 信封）；同批排查蓝图 / 审稿 / 角色状态更新 / 全局配置模板，与运行时合同一致。vitest：prompt-local-qwen-contract + prompt-language-contract + character-proposal-parser-resilience 85/85、architecture.command 55/55 通过 |
 | 20 | 手机蓝图页「逐章规划」太拥挤：头部装饰字 + 大标题 + 按钮换三排（259px），章节列表与卡片各占一半（200/299px）各自滚动；卡片里「按指令微调本章…」+「保存此章」+更多挤一排；输入框右侧横向溢出 | 窄屏仍沿用桌面头部与双栏；`stage-bp-head` 无紧凑样式；`@container <520px` 只是把 plan 限高 40% 后与 card 上下堆叠；`.stage-bp-ctl` 的 `width:calc(100% + 20px)` 在窄屏撑出 10px | `blueprint.css` 改为 `@container (width < 620px)` 单栏：头部 89px（隐藏 `stage-bp-numeral`、kicker 与 h1 同行）、操作栏单排（次要按钮收进「更多」菜单）、列表整屏、点开章节后卡片整屏 + 隐藏头部、`stage-bp-back` 返回列表；`StageBlueprint.tsx` 增加 `readerOpen/is-reading`、`openChapter`、菜单项 `ai-check`/`batch-write`；`BlueprintCard.tsx` 增加 `onBack`、把「按指令微调本章」放进卡片菜单；输入框通栏、角色下拉 34px；`layout-fit.mjs` 增加 7 项断言 |
 | 21 | 手机「导入 Skill」选 zip 或手机文件夹时报「无法读取所选的文件或文件夹」/「文件夹需含 SKILL.md」 | (1) `mobile/runtime/node-shims.ts` 的 `zlibShim` 是直通桩（`inflateRawSync` 原样返回、`crc32` 返回 0），`safe-zip-reader` 的 CRC/长度校验失败 → `SOURCE_INVALID`；(2) 选手机文件夹拿到 `device-out` 挂载路径，VFS 只有写穿透，`readdir/lstat/readFile` 读不到真实目录 → `SKILL_MD_MISSING`（或遇到不存在路径报 `SOURCE_INVALID`） | `node-shims.ts` 用 `fflate` 实现 inflate/deflate/gzip/crc32（`inflateRawSync` 遵守 `maxOutputLength`）；`vfs.ts` 对 `/storage/device-out/<id>` 增加读穿透（exists/stat/lstat/readFile/readdir/realpath 回退 `PagekinFs`）；`device-files.mjs` 加 4 项回归（zip / 文件夹 各自读取+安装） |
+| 22 | 新建写作 Skill 保存后卡片显示「不能用：附带文件已损坏」 | 交付文件清单读取用 `fs.openSync(path, O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK)`（数字标志，0，无字符串方法），移动端 `openSync` 直接调 `flags.includes(...)` 抛 TypeError，被 `readInstalledWritingSkillBundleSnapshotSync` 的 catch 当成附件损坏 | `mobile/runtime/fs.ts` 补 `O_NONBLOCK/O_DIRECTORY/O_NOFOLLOW/O_CLOEXEC` 常量、`openSync` 接受数字 flags 并用 `flagsToText` 转换；`fs.constants.O_NOFOLLOW` 存在后上游走数字分支，行为与 Node 一致 |
+| 23 | 项目备份「导出本地存档」卡在「正在读取作品…」/ 报 `SharedArrayBuffer is not defined`；恢复副本报「没有恢复，存档坏了或没下载完」 | 导出宿主依赖 `worker_threads` 与 `new SharedArrayBuffer(4)`（Android WebView 未开 COOP/COEP）；恢复链路还有三处缺失：`yauzl` 为桩（`fromRandomAccessReader` 抛错）、`fs.read` 回调式 API 不存在、BigInt stats 未实现且 `linkSync` 用复制代替硬链接导致 `sameObject` 身份校验失败、`FileHandle.write` 忽略 offset/length | 新增 `mobile/runtime/portable-export-host.ts`（回环端口 + 进程内 `runPortableExportJob`，`Int32Array(1)` 替代 `SharedArrayBuffer`），`vite.android.config.ts` 的模块覆盖支持 `../services/xxx` 并映射此模块；`mobile/runtime/yauzl.ts` 用 `fflate` 重写；`fs.ts` 补 BigInt Stats/回调式 `read`/`FileHandle.write` 参数/数字 flags；`vfs.ts` 增加真硬链接 `vfsLink` 并补 `device-out` 写穿透；`node-shims.ts` 的 `Readable` 支持 `Readable.from` 与 `Symbol.asyncIterator` |
+| 24 | EPUB / DOCX 导入仍失败（`YAUZL_NOT_SUPPORTED_ON_ANDROID`） | `mobile/runtime/yauzl.ts` 只有抛错桩 | 用 `fflate.inflateSync` 实现完整 ZIP 解析：EOCD/ZIP64、中央目录、extra fields、`fromBuffer`/`fromRandomAccessReader`、懒加载 `readEntry`/`entry`/`end`、`openReadStream` 解压与尺寸校验；隔离用例对真实 epub/docx 验证通过（界面端到端选文件未做，见 B-1） |
 
 ## 5. 未执行的测试（如实说明）
 
