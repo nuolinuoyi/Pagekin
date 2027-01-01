@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Check, ChevronRight, MoreHorizontal, Pencil, WandSparkles, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, MoreHorizontal, Pencil, WandSparkles, X } from 'lucide-react'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { BLUEPRINT_BRIDGE_FIELDS, hasBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
 import type { BlueprintRippleField } from '../../../shared/blueprint-ripple-patch'
@@ -24,6 +24,7 @@ interface BlueprintCardProps {
   saving: boolean
   notices?: ReactNode
   onField: <K extends EditableChapterBlueprintField>(key: K, value: ChapterBlueprint[K]) => void
+  onBack?: () => void
   onSave: () => void
   onDelete: () => void
   onRipplePatch?: () => void
@@ -51,6 +52,7 @@ export default function BlueprintCard({
   saving,
   notices,
   onField,
+  onBack,
   onSave,
   onDelete,
   onRipplePatch,
@@ -124,10 +126,15 @@ export default function BlueprintCard({
     <section ref={cardRef} className="stage-bp-card" aria-label={text(`第 ${number} 章蓝图`, `Chapter ${number} blueprint`, `第${number}章のブループリント`)}>
       <div className="stage-bp-card-inner">
         <div className="stage-bp-card-bar">
+          {onBack && (
+            <Button variant="text" size="sm" className="stage-bp-back" onClick={onBack}>
+              <ArrowLeft size={16} aria-hidden />{text('列表', 'List', '一覧')}
+            </Button>
+          )}
           <span className="stage-bp-card-status">{text('正文', 'Manuscript', '本文')} · {text(...status)}</span>
           <span className="stage-bp-card-gap" />
           {!row?.hasFinal && onRipplePatch && (
-            <Button variant="text" size="sm" disabled={saving} onClick={onRipplePatch}>
+            <Button className="stage-bp-ripple" variant="text" size="sm" disabled={saving} onClick={onRipplePatch}>
               <WandSparkles size={13} aria-hidden />{text('按指令微调本章…', 'Patch this chapter…', 'この章を指示で微調整…')}
             </Button>
           )}
@@ -138,9 +145,14 @@ export default function BlueprintCard({
             label={text(`第 ${number} 章更多操作`, `More for chapter ${number}`, `第${number}章のその他の操作`)}
             icon={<MoreHorizontal size={16} aria-hidden />}
             align="end"
-            groups={[{ id: 'danger', tone: 'danger', label: text('危险', 'Danger', '危険な操作'), items: [
-              { id: 'delete', label: text('删除此章…', 'Delete chapter…', 'この章を削除…'), onSelect: onDelete },
-            ] }]}
+            groups={[
+              ...(!row?.hasFinal && onRipplePatch ? [{ id: 'patch', items: [
+                { id: 'ripple', label: text('按指令微调本章…', 'Patch this chapter…', 'この章を指示で微調整…'), onSelect: onRipplePatch },
+              ] }] : []),
+              { id: 'danger', tone: 'danger', label: text('危险', 'Danger', '危険な操作'), items: [
+                { id: 'delete', label: text('删除此章…', 'Delete chapter…', 'この章を削除…'), onSelect: onDelete },
+              ] },
+            ]}
           />
         </div>
 

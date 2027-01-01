@@ -91,6 +91,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const rippleDraft = useBlueprintRippleDraftStore(s => s.draft)
   const [generateOpen, setGenerateOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
+  const [readerOpen, setReaderOpen] = useState(false)
   const [rippleRange, setRippleRange] = useState<{
     start: number
     end: number
@@ -193,6 +194,19 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const writable = useMemo(() => new Set(plan.writableChapters), [plan.writableChapters])
   const firstUnexplainedGap = plan.chapterGaps.find(gap => gap.cause === 'unexplained')
 
+  useEffect(() => {
+    if (initialChapterNumber !== undefined) setReaderOpen(true)
+  }, [initialChapterNumber, selectRequest])
+
+  const openChapter = (index: number) => {
+    plan.setSelectedIdx(index)
+    setReaderOpen(true)
+  }
+
+  const openChapterNumber = (chapterNumber: number) => {
+    openChapter(plan.blueprints.findIndex(blueprint => blueprint.chapterNumber === chapterNumber))
+  }
+
   const { clearExempted } = continuity
   const clearAiExempted = ai.clearExempted
   useEffect(() => { clearExempted(); clearAiExempted() }, [clearExempted, clearAiExempted, selected?.chapterNumber])
@@ -250,7 +264,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   )
 
   return (
-    <div className="stage-bp" aria-busy={plan.loading}>
+    <div className={`stage-bp${readerOpen && selected ? ' is-reading' : ''}`} aria-busy={plan.loading}>
       <header className="stage-bp-head">
         <div className="stage-bp-heading">
           <div className="stage-bp-kicker">
@@ -266,8 +280,21 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             align="end"
             groups={[
               { id: 'edit', items: [
-                { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: plan.addChapter,
+                { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: () => { plan.addChapter(); setReaderOpen(true) },
                   disabled: !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
+                ...(count > 0 ? [{
+                  id: 'ai-check',
+                  label: ai.status.kind === 'running'
+                    ? text('AI 检查中…', 'Checking…', 'チェック中…')
+                    : text('AI 检查', 'AI check', 'AIチェック'),
+                  onSelect: () => void ai.run(),
+                  disabled: !plan.projectDataReady || plan.dirty || ai.status.kind === 'running',
+                }] : []),
+                ...(next ? [{
+                  id: 'batch-write',
+                  label: text('批量创作…', 'Batch write…', '一括執筆…'),
+                  onSelect: () => setBatchOpen(true),
+                }] : []),
                 { id: 'ripple-multi', label: text('按指令微调多章…', 'Ripple-patch chapters…', '指示で複数章を部分調整…'), onSelect: openToolbarRipple,
                   disabled: count === 0 || !plan.projectDataReady || plan.saving },
                 { id: 'save-all', label: text('保存全部', 'Save all', 'すべて保存'), onSelect: () => void plan.saveAll(), disabled: !plan.dirty || plan.saving },
@@ -299,13 +326,13 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             </span>
           )}
           {count > 0 && (
-            <Button variant="secondary" disabled={!plan.projectDataReady || plan.dirty || ai.status.kind === 'running'} onClick={() => void ai.run()}>
+            <Button className="stage-bp-secondary" variant="secondary" disabled={!plan.projectDataReady || plan.dirty || ai.status.kind === 'running'} onClick={() => void ai.run()}>
               <ScanSearch size={15} aria-hidden />{ai.status.kind === 'running' ? text('检查中…', 'Checking…', 'チェック中…') : text('AI 检查', 'AI check', 'AIチェック')}
             </Button>
           )}
           {count > 0 && generateButton}
           {next && (
-            <Button variant="secondary" onClick={() => setBatchOpen(true)}>
+            <Button className="stage-bp-secondary" variant="secondary" onClick={() => setBatchOpen(true)}>
               <ListChecks size={15} aria-hidden />{text('批量创作…', 'Batch write…', '一括執筆…')}
             </Button>
           )}
@@ -404,7 +431,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         <Notice tone="warn" title={text('暂时无法确定下一章', 'The next chapter cannot be determined', '次の章をまだ特定できません')}>{plan.authorityError}</Notice>
       )}
 
-      <BlueprintAiSummary ai={ai} onSelectChapter={chapter => plan.setSelectedIdx(plan.blueprints.findIndex(blueprint => blueprint.chapterNumber === chapter))} />
+      <BlueprintAiSummary ai={ai} onSelectChapter={openChapterNumber} />
 
       {count === 0 ? (
         <div className="stage-bp-empty">
@@ -442,7 +469,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             selectedIdx={plan.selectedIdx}
             writableChapters={writable}
             warnChapters={warnChapters}
-            onSelect={plan.setSelectedIdx}
+            onSelect={openChapter}
           />
           {selected && (
             <BlueprintCard
@@ -461,6 +488,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
                 />
               )}
               onField={plan.updateField}
+              onBack={() => setReaderOpen(false)}
               onSave={() => void plan.saveOne()}
               onDelete={() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber })}
               onRipplePatch={() => {

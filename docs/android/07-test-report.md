@@ -2,7 +2,7 @@
 
 - 测试对象：分支 `feature/pagekin-android`（基线 `a9519dd`）
 - 测试日期：2026-12-31
-- 结论：**自动化冒烟 9 组 89 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
+- 结论：**自动化冒烟 9 组 96 项全部通过；Vite 构建与 Gradle 打包成功；桌面 `tsc --noEmit` 通过。环境没有 Android 真机/模拟器（无 `/dev/kvm`），真机行为未验证**。
 
 ## 1. 测试环境
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | Android 端 Web 构建 | `npx vite build --config vite.android.config.ts` | 成功（`✓ built in 4.15s`），产物 `dist-android/` |
 | 同步资源 | `node scripts/android-sync.mjs` | 成功，复制到 `android/app/src/main/assets/public/` |
-| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,613,790 字节**（字体子集化前 64.9 MB），SHA-256 `eb8c332f39a19a8e080735d45f5b8a105ee1281418cc7955a534a2671490ef46` |
+| APK 打包 | `JAVA_HOME=/opt/jdk21 GRADLE_USER_HOME=/opt/gradle-home ANDROID_HOME=/opt/android-sdk ./gradlew clean assembleDebug --offline` | 成功，`android/app/build/outputs/apk/debug/app-debug.apk`，**15,614,872 字节**（字体子集化前 64.9 MB），SHA-256 `ce742161867f90c5e15dbe43cd781794d5910be88154603ab07e618c06455b6d` |
 | APK 内容抽查 | `unzip -l app-debug.apk`；`aapt2 dump permissions` | 含 `assets/public/index.html`、`assets/public/assets/sql-wasm-*.wasm`、`assets/capacitor.config.json`、`classes*.dex`（`classes4.dex` 含 `NativeFsBridge`）；字体只有 8 个 woff2（`NotoSerifSC` 2.78 MB、`NotoSansSC` 2.04 MB、`LXGWWenKai` 1.66/1.63 MB、`Inter` 0.13/0.14 MB、`InstrumentSerif` 0.02 MB），无 `.ttf`；权限含 `READ_EXTERNAL_STORAGE(maxSdk 32)`、`WRITE_EXTERNAL_STORAGE(maxSdk 29)`、`MANAGE_EXTERNAL_STORAGE` |
 | 桌面类型检查 | `NODE_OPTIONS=--max-old-space-size=5120 npx tsc --noEmit` | exit 0（默认堆 8GB 沙箱会 OOM） |
 
@@ -42,7 +42,7 @@
 | `mobile/smoke/patch-field.mjs` | 设定页「AI 微调」：mock SSE 模型返回 JSON → 弹层生成预览（字段级 diff）→ 采用修改写回；并把字段滚到屏幕中部后重开，校验底部抽屉不出屏、返回键关闭抽屉、「采用修改」完整在视口内且直接点按生效 | 9 | **9/9 通过** |
 | `mobile/smoke/review.mjs` | 本地 mock 模型返回结构化审稿 JSON → 正文页点「AI 审稿」→ 审稿报告面板打开；校验面板宽度等于视口、无横向溢出元素、浮动保存按钮已隐藏 | 4 | **4/4 通过** |
 | `mobile/smoke/device-files.mjs` | 注入 mock `window.PagekinFs`：知识库「导入创作资料」→ 选择面板**默认就在手机存储** `/storage/emulated/0` → 进 `Download` 选 `参考.txt` → 导入成功；确认应用内 `/storage/imports` 不存在（不落副本）、手机原文件仍在；点开资料原文区单栏铺满（390 宽）并可返回列表；`dialog:select-export-directory` 默认手机存储 → 选 `Download` → 返回授权 → `fs:grant-write-file` 写文件 → mock 真实目录收到文件；未授权场景显示授权按钮与提示、授权后自动列出目录；新建作品弹窗内的目录列表用触摸序列上滑，`scrollTop`=197（可滑动） | 22 | **22/22 通过** |
-| `mobile/smoke/layout-fit.mjs` | 全页布局巡检（390×844 与 360×780 各跑一次）：书库、新建作品对话框、设定、目录抽屉、设置、设定/架构/蓝图/正文四个阶段、命令面板、章节更多菜单、长文本编辑器；逐页检查横向溢出、被裁切文本、过小可点区域、保存按钮压住其它控件 | 12 | **12/12 通过** |
+| `mobile/smoke/layout-fit.mjs` | 全页布局巡检（390×844 与 360×780 各跑一次）：书库、新建作品对话框、设定、目录抽屉、设置、设定/架构/蓝图/正文四个阶段、命令面板、章节更多菜单、长文本编辑器；逐页检查横向溢出、被裁切文本、过小可点区域、保存按钮压住其它控件；蓝图页新建 3 章后校验：头部 ≤100px（89）、操作栏单排 ≤44px（36）、默认只显示列表、点开章节后卡片整屏（758/694 高）且列表与头部收起、无横向溢出、返回列表 | 19 | **19/19 通过** |
 
 ### 3.1 关键观测（来自脚本输出）
 
@@ -55,7 +55,8 @@
 - 设定页「AI 微调」：mock SSE 模型返回 `{"patchedText":"润色后：…"}`，弹层显示「改后」diff，无「没有保存，期间设定、蓝图或前文改过」报错；点「采用修改」后字段值更新为润色文本（修复 `isDeepStrictEqual` 后通过，见 §4 #10）。
 - 手机底部抽屉：设定页把「世界观」滚到屏幕中部再点「AI 微调」，气泡矩形 `{x:8, y:549, w:374, h:287}` 贴底且不出屏；「采用修改」按钮 `y=782, h=44` 完整落在 844 高的视口内，`elementFromPoint` 命中按钮本身，`touchscreen.tap` 直接触发写回；`window.__pagekinHandleBack()` 返回 `true` 并关闭抽屉。
 - 审稿报告面板：mock 审稿返回 1 条待核实 + 10 条检查通过；面板矩形 `{x:0, y:86, w:390, h:758}`，整屏铺满、无横向溢出；审稿完成后浮动「保存」按钮不再显示（此前会压住报告底部）。
-- 布局巡检：390×844 与 360×780 两档全部 12 项通过。360 宽时架构页头部两个按钮原本溢出 5px，已改为换行/等分；其余页面无溢出、无过小可点区域。
+- 布局巡检：390×844 与 360×780 两档全部 19 项通过。360 宽时架构页头部两个按钮原本溢出 5px，已改为换行/等分；其余页面无溢出、无过小可点区域。
+- 蓝图页手机布局（390×844）：头部由 259px 降到 89px（装饰 `iii` 隐藏、小标题与主标题同行），操作区由 124px 三排降到 36px 单排，章节列表由 665px 视区内的 200px（40% 上限）扩到 669px 整屏；点开第 1 章后卡片 758px 高整屏显示、列表与头部 `display:none`，正文输入框宽 362px（满宽）、长文本自动撑高到 100px，卡片 `scrollWidth=390=clientWidth` 无横向溢出；点「← 列表」回到列表。360×780 下同样通过（列表 605px、卡片 694px）。
 - 字体子集：`pyftsubset`（GB2312 6763 汉字 + 标点 + 拉丁 + 假名）转 woff2 后，`public/fonts` 92 MB → **8.2 MB**；CSS 改为引用 woff2，页面渲染正常（测试全程无字体 404）。
 - 手机存储：知识库导入后 `window.__pagekinDebug.exists('/storage/imports') === false`，手机端 `Download/参考.txt` 原样保留；资料原文区宽度 390（满屏），列表列 `display:none`，返回按钮可见且可回到列表。
 - 控制台：`drive.mjs`、`model-config.mjs`、`shell.mjs`、`editor.mjs`、`patch-field.mjs` 全程无 warning/error（`native-http.mjs` 无 error）。
@@ -83,6 +84,7 @@
 | 17 | 手机知识库页左右两栏挤压，原文行宽只剩几个字；命令面板还显示键盘快捷键 | 知识库窄屏断点仍按 200px + 1fr 两栏布局；移动样式没隐藏命令面板 kbd | `knowledge.css` 加 ≤620px 单栏：列表 ↔ 原文切换 + 返回按钮；`StageKnowledge.tsx` 加 `is-reading` 与 `leaveReader`；`mobile.css` 隐藏 `.stage-palette-foot` 与 `.stage-palette-input kbd` |
 | 18 | 手机端选择器（如「选择项目保存位置」）点得动但**上下滑不动** | 选择器挂在 `body` 下，Radix Dialog 打开时 `react-remove-scroll` 会在 document 上拦住弹窗外的 `touchmove`；遮罩的 `touchstart` 又在捕获阶段 `stopPropagation`，列表自己的监听收不到事件 | `dir-picker.ts` 新增 `bindTouchScroll`：在遮罩（host）的捕获阶段接管 `touchstart/touchmove/touchend`，手动改 `scrollTop` 并带松手惯性，仅对列表内触摸生效；`device-files.mjs` 增加弹窗内上滑回归（`scrollTop` 197） |
 | 19 | 「生成故事架构」角色名单步骤在真机上失败：进度到 1/5 报「模型返回了无法直接使用的格式」，红字「生成的 角色名单无效，没有保存角色。请重新生成。」 | 内建角色规划模板仍写着旧输出约定（`顶层必须包含 "schemaVersion": 1 与 "entries": [...]`），与运行时追加的清单合同 `{"slots":[...]}`（只允许该顶层键、每项只允许 5 个字段）冲突；模型照模板吐出形如 `{schemaVersion, entries}` 的合法 JSON，`decodeCharacterIdentityManifest` 因缺少 `slots` 拒收；RunCard 看到的是合法 JSON，所以显示通用的「无法直接使用的格式」+ 原始输出 | `builtin-prompt-templates.ts`（zh）与 `prompt-language.ts`（en）的 `character_dynamics` 模板删掉旧 `schemaVersion`/`entries` 约定，改为「对象结构与字段以随本步骤追加的不可变 JSON 合同为准，不要添加合同之外的字段或额外包裹层」；`prompt-local-qwen-contract.test.ts` 去掉对旧字段的断言并加反向回归（模板不得再出现 `schemaVersion`/`entries` 信封）；同批排查蓝图 / 审稿 / 角色状态更新 / 全局配置模板，与运行时合同一致。vitest：prompt-local-qwen-contract + prompt-language-contract + character-proposal-parser-resilience 85/85、architecture.command 55/55 通过 |
+| 20 | 手机蓝图页「逐章规划」太拥挤：头部装饰字 + 大标题 + 按钮换三排（259px），章节列表与卡片各占一半（200/299px）各自滚动；卡片里「按指令微调本章…」+「保存此章」+更多挤一排；输入框右侧横向溢出 | 窄屏仍沿用桌面头部与双栏；`stage-bp-head` 无紧凑样式；`@container <520px` 只是把 plan 限高 40% 后与 card 上下堆叠；`.stage-bp-ctl` 的 `width:calc(100% + 20px)` 在窄屏撑出 10px | `blueprint.css` 改为 `@container (width < 620px)` 单栏：头部 89px（隐藏 `stage-bp-numeral`、kicker 与 h1 同行）、操作栏单排（次要按钮收进「更多」菜单）、列表整屏、点开章节后卡片整屏 + 隐藏头部、`stage-bp-back` 返回列表；`StageBlueprint.tsx` 增加 `readerOpen/is-reading`、`openChapter`、菜单项 `ai-check`/`batch-write`；`BlueprintCard.tsx` 增加 `onBack`、把「按指令微调本章」放进卡片菜单；输入框通栏、角色下拉 34px；`layout-fit.mjs` 增加 7 项断言 |
 
 ## 5. 未执行的测试（如实说明）
 

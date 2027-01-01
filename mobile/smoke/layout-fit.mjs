@@ -127,6 +127,79 @@ try {
     await audit(`阶段:${stage}`)
   }
 
+  // 蓝图页（有章节时）：手机端单栏，列表与章节卡片切换，头部不挤成多排
+  await page.locator('#pk-menu-btn').click({ timeout: 8000 })
+  await page.waitForTimeout(500)
+  await page.locator('.stage-spine .stage-row', { hasText: '蓝图' }).first().click({ timeout: 8000 })
+  await page.waitForTimeout(1600)
+  const moreBp = page.getByRole('button', { name: '更多蓝图操作' })
+  for (let i = 0; i < 3; i += 1) {
+    if (await page.locator('.stage-bp-back').isVisible().catch(() => false)) {
+      await page.locator('.stage-bp-back').click()
+      await page.waitForTimeout(400)
+    }
+    await moreBp.click({ timeout: 8000 })
+    await page.waitForTimeout(350)
+    await page.getByText('新建章节', { exact: false }).first().click({ timeout: 8000 })
+    await page.waitForTimeout(500)
+  }
+  if (await page.locator('.stage-bp-back').isVisible().catch(() => false)) {
+    await page.locator('.stage-bp-back').click()
+    await page.waitForTimeout(400)
+  }
+  await shot('u-bp-list')
+  await audit('蓝图列表')
+  const bpList = await page.evaluate(() => {
+    const rect = selector => {
+      const el = document.querySelector(selector)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { h: Math.round(r.height), display: getComputedStyle(el).display }
+    }
+    return {
+      head: rect('.stage-bp-head'),
+      actions: rect('.stage-bp-actions'),
+      plan: rect('.stage-bp-plan'),
+      card: rect('.stage-bp-card'),
+      count: document.querySelectorAll('.stage-bp-plan-item').length,
+    }
+  })
+  check('蓝图页头部压成一行（≤100px）', Boolean(bpList.head && bpList.head.h <= 100), JSON.stringify(bpList.head))
+  check('蓝图页操作按钮单排不换行（≤44px）', Boolean(bpList.actions && bpList.actions.h <= 44), JSON.stringify(bpList.actions))
+  check('蓝图页默认只显示章节列表', Boolean(bpList.count === 3 && bpList.plan && bpList.plan.display !== 'none' && bpList.card && bpList.card.display === 'none'), JSON.stringify(bpList))
+
+  await page.locator('.stage-bp-plan-item').first().click()
+  await page.waitForTimeout(600)
+  await shot('u-bp-card')
+  await audit('蓝图章节卡片')
+  const bpCard = await page.evaluate(() => {
+    const rect = selector => {
+      const el = document.querySelector(selector)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { h: Math.round(r.height), display: getComputedStyle(el).display }
+    }
+    const card = document.querySelector('.stage-bp-card')
+    const ta = document.querySelector('.stage-bp-ctl')
+    return {
+      plan: rect('.stage-bp-plan'),
+      card: rect('.stage-bp-card'),
+      head: rect('.stage-bp-head'),
+      back: rect('.stage-bp-back'),
+      tall: card ? card.getBoundingClientRect().height > window.innerHeight * 0.3 : false,
+      cardSW: card?.scrollWidth ?? 0,
+      cardCW: card?.clientWidth ?? 0,
+      taW: ta ? Math.round(ta.getBoundingClientRect().width) : 0,
+      taRight: ta ? Math.round(ta.getBoundingClientRect().right) : 0,
+    }
+  })
+  check('点开章节后卡片整屏铺开、列表与头部收起', Boolean(bpCard.card && bpCard.card.display !== 'none' && bpCard.tall && bpCard.plan && bpCard.plan.display === 'none' && bpCard.head && bpCard.head.display === 'none'), JSON.stringify(bpCard))
+  check('蓝图卡片不横向溢出', Boolean(bpCard.cardSW <= bpCard.cardCW && bpCard.taRight <= viewport.width), JSON.stringify(bpCard))
+  check('蓝图卡片显示返回列表按钮', Boolean(bpCard.back && bpCard.back.display !== 'none'), JSON.stringify(bpCard.back))
+  await page.locator('.stage-bp-back').click()
+  await page.waitForTimeout(400)
+  check('从蓝图卡片返回章节列表', await page.evaluate(() => getComputedStyle(document.querySelector('.stage-bp-plan')).display !== 'none'))
+
   // 顶栏搜索面板
   await page.locator('.stage-topbar .stage-search').click({ timeout: 8000 })
   await page.waitForTimeout(700)
