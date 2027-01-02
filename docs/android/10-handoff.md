@@ -15,10 +15,10 @@ Pagekin（Electron 桌面应用 v1.6.1）已移植为独立 Android APK（Capaci
 | 项目 | 值 |
 | --- | --- |
 | 工作目录 | `/workspace/Pagekin` |
-| 仓库 / 分支 | `https://github.com/nuolinuoyi/Pagekin` · **`feature/pagekin-android`**（远端同名分支，**HEAD `94163af5d`，与本地一致，已推送**） |
+| 仓库 / 分支 | `https://github.com/nuolinuoyi/Pagekin` · **`feature/pagekin-android`**（远端同名分支，本地与远端一致，已推送；最新功能提交 `94163af5d`，其后只有文档提交） |
 | 上游日常分支 | `master`（**绝对不要改、不要合并、不要删除**；只读参照） |
 | 上游版本 | Pagekin 1.6.1，2027-01-01 已 merge `EthanYoQ/Pagekin` master `ecee544`（合并提交 `8cd3af44f`） |
-| 最新提交 | `94163af5d fix: 修复新建 Skill 误报附件损坏；补齐 yauzl 兼容层让 EPUB/DOCX 与项目归档可用` |
+| 最新功能提交 | `94163af5d fix: 修复新建 Skill 误报附件损坏；补齐 yauzl 兼容层让 EPUB/DOCX 与项目归档可用`（其后 `e446aa665` 起为文档更新，以 `git log -1` 为准） |
 | APK | `/workspace/Pagekin-Android-1.6.1.apk`（与 `android/app/build/outputs/apk/debug/app-debug.apk` 同一份），**15,686,604 字节**，SHA-256 `bf7df1abb02112a45180f5835ffbc847bb96e62074768c6f63ece03b9ff07059` |
 | 最近一次测试 | 10 组冒烟 **107/107 通过**；`tsc --noEmit` exit 0；Gradle `assembleDebug` 成功 |
 | 工作区状态 | 已清理构建产物（`dist-android`、`android/app/build`、`assets/public` 等已删），`/workspace` 只剩 `Pagekin/` 与 `Pagekin-Android-1.6.1.apk`；仓库干净 |
@@ -196,7 +196,7 @@ git -c credential.helper= -c http.extraheader="Authorization: Basic $(printf 'x-
 
 ```bash
 cd /workspace/Pagekin
-git status --short && git log --oneline -3        # 确认干净、在 feature 分支、HEAD 94163af5d
+git status --short && git log --oneline -3        # 确认干净、在 feature 分支（最新功能提交 94163af5d）
 git fetch origin && git log --oneline HEAD..origin/feature/pagekin-android   # 看用户是否又合并了新提交
 sed -n 1,40p docs/android/07-test-report.md        # 最新测试与 APK 信息
 cat docs/android/08-known-issues.md                # 待办
@@ -205,7 +205,7 @@ ls docs/android/evidence | wc -l                   # 当前 44 张截图
 
 然后按用户这轮说的问题走第 8 节流程。用户若只是问「进展 / 有什么没做」，对照第 9 节回答，不要主动去动 master 或大改架构。
 
-关键数字速查：10 组测试 **12 + 7 + 5 + 12 + 6 + 9 + 4 + 26 + 19 + 7 = 107**；当前 APK 15,686,604 字节 / `bf7df1ab…7059`；HEAD `94163af5d`；证据截图 44 张；IPC 通道数 348。
+关键数字速查：10 组测试 **12 + 7 + 5 + 12 + 6 + 9 + 4 + 26 + 19 + 7 = 107**；当前 APK 15,686,604 字节 / `bf7df1ab…7059`；最新功能提交 `94163af5d`；证据截图 44 张；IPC 通道数 348。
 
 ---
 
