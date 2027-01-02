@@ -112,7 +112,7 @@ const APP_PATHS: Record<string, string> = {
 }
 
 const mAppBus = new SimpleEventEmitter()
-let mAppVersion = '1.6.1'
+let mAppVersion = '1.6.2'
 let mQuitRequested = false
 
 const app = {
