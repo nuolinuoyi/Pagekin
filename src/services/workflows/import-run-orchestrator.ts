@@ -26,10 +26,11 @@ import {
 import type { StepCallbacks } from '../../stores/workflow-store'
 import type { FinalizedDraftImportDraftReceipt, FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
 import { authorError, catalogNote, errorCodeOf, importFailureRecordOf, importStopFailure, reasonOf } from '../../i18n/app-errors'
-import { localize } from '../../i18n/core'
+import { errorLocaleForRun, localize, selectCopy } from '../../i18n/core'
 import type { MessageKey } from '../../i18n/messages/en-US'
 import type { ErrorDisplayLocale } from '../../i18n/types'
-import { note, type AuthorError, type NoteParams, type WireFailure } from '../../shared/failure'
+import { note, type AuthorError, type AuthorNote, type NoteParams, type WireFailure } from '../../shared/failure'
+import { pluralEn } from '../../shared/plural-en'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 
 export const IMPORT_CHAPTER_PAGE_SIZE = 100
@@ -50,10 +51,23 @@ export function isImportBlueprintBatchSplitRequestedError(
   return error instanceof ImportBlueprintBatchSplitRequestedError
 }
 
+export function deriveBlueprintSplitBatchCap(batchLength: number, splitAt: number): number {
+  return Math.max(1, Math.min(batchLength - 1, Math.max(splitAt, batchLength - splitAt)))
+}
+
+class ImportSafePauseRequestedError extends WorkflowCancelledError {
+  constructor(message: string, notice?: AuthorNote) {
+    super(message, notice)
+    this.name = 'ImportSafePauseRequestedError'
+  }
+}
+
 export interface ImportRunExecutionContext {
   cancelled: boolean
   cancelRequested?: boolean
   cancellationRequest?: Promise<void>
+  pauseRequested?: boolean
+  data?: Record<string, unknown>
 }
 
 interface ImportRunExecutionState {
@@ -122,7 +136,19 @@ export interface ImportRunOrchestratorDependencies {
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
   ) => Promise<void>
-  planBlueprintBatches?: (chapters: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
+  prepareBlueprintPlanning?: (
+    run: ImportRunSnapshot,
+    firstPendingChapter?: number,
+  ) => Promise<void>
+  planBlueprintBatches?: (
+    chapters: ImportRunChapterSnapshot[],
+    priorPlannedChapterNumbers?: readonly number[],
+    maxBatchSize?: number,
+    options?: { onlyFirstBatch?: boolean },
+  ) => ImportRunChapterSnapshot[][]
+  resolveInitialBlueprintBatchCap?: (
+    run: ImportRunSnapshot,
+  ) => number | undefined
   commitAuthorManuscript?: (
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
@@ -190,11 +216,134 @@ function cancellationRequested(context: ImportRunExecutionContext): boolean {
   return context.cancelled || context.cancelRequested === true
 }
 
+function pauseRequested(context: ImportRunExecutionContext): boolean {
+  return !cancellationRequested(context) && context.pauseRequested === true
+}
+
+function markPausedAtSafeBoundary(context: ImportRunExecutionContext): void {
+  if (context.data) context.data.pausedAtSafeBoundary = true
+}
+
 function stopIfCancelled(context: ImportRunExecutionContext, locale: ImportRunLocale): void {
   if (cancellationRequested(context)) {
     const notice = note('导入已取消，停在了已保存的进度处。', 'Import cancelled at a safe boundary.', 'インポートをキャンセルしました。保存済みの進捗は残っています。')
     throw new WorkflowCancelledError(localize(locale, '导入已取消，停在了已保存的进度处。', 'Import cancelled at a safe boundary.'), notice)
   }
+}
+
+function stopIfPaused(context: ImportRunExecutionContext, locale: ImportRunLocale): void {
+  if (pauseRequested(context)) {
+    const notice = note(
+      '导入已停在安全断点，已完成的部分已保存。',
+      'Import paused at a safe checkpoint; completed parts are saved.',
+      '安全な中断箇所で一時停止しました。完了済みの部分は保存済みです。',
+    )
+    throw new ImportSafePauseRequestedError(
+      localize(
+        locale,
+        '导入已停在安全断点，已完成的部分已保存。',
+        'Import paused at a safe checkpoint; completed parts are saved.',
+      ),
+      notice,
+    )
+  }
+}
+
+function countBlueprintRemainingCalls(
+  pendingChapterNumbers: readonly number[],
+  adaptiveMaxBatchSize: number,
+  splitBatches: ReadonlyMap<string, number>,
+  activeBatchId?: string,
+): number {
+  if (pendingChapterNumbers.length === 0) return 0
+  const cap = Math.max(1, adaptiveMaxBatchSize)
+  const cuts = blueprintSegmentCuts(splitBatches, activeBatchId)
+  const activeRange = activeBatchId
+    ? parseImportRunChapterBatchCheckpointId(activeBatchId)
+    : null
+  let calls = 0
+  let segmentStart = pendingChapterNumbers[0]!
+  let segmentPrevious = segmentStart
+  let segmentLength = 1
+  const flushSegment = () => {
+    if (
+      activeRange
+      && segmentStart === activeRange.startChapter
+      && segmentPrevious === activeRange.endChapter
+    ) {
+      calls += 1
+    } else {
+      calls += Math.ceil(segmentLength / cap)
+    }
+  }
+  for (let index = 1; index < pendingChapterNumbers.length; index += 1) {
+    const current = pendingChapterNumbers[index]!
+    if (current !== segmentPrevious + 1 || cuts.has(segmentPrevious)) {
+      flushSegment()
+      segmentStart = current
+      segmentPrevious = current
+      segmentLength = 1
+    } else {
+      segmentPrevious = current
+      segmentLength += 1
+    }
+  }
+  flushSegment()
+  return Math.max(1, calls)
+}
+
+function formatBlueprintBatchActivityText(
+  locale: ErrorDisplayLocale,
+  batch: readonly ImportRunChapterSnapshot[],
+  adaptiveMaxBatchSize: number,
+  remainingCalls: number,
+  downscaled = false,
+): string {
+  const first = batch[0]!.number
+  const last = batch.at(-1)!.number
+  const isSingle = first === last
+  const zhRange = isSingle ? `第 ${first} 章` : `第 ${first}–${last} 章`
+  const enRange = isSingle ? `ch. ${first}` : `ch. ${first}–${last}`
+  const jaRange = isSingle ? `第${first}章` : `第${first}〜${last}章`
+  if (downscaled) {
+    return selectCopy(
+      locale,
+      `已降至每批 ${adaptiveMaxBatchSize} 章 · 正在反推${zhRange}蓝图 · 剩余约 ${remainingCalls} 次调用`,
+      `Downscaled to ${adaptiveMaxBatchSize}/batch · Inferring blueprints for ${enRange} · ~${remainingCalls} ${pluralEn(remainingCalls, 'call')} left`,
+      `${adaptiveMaxBatchSize}章/回に調整 · ${jaRange}のブループリントを抽出中 · 残り約${remainingCalls}回`,
+    )
+  }
+  return selectCopy(
+    locale,
+    `正在反推${zhRange}蓝图 · 当前每批 ${adaptiveMaxBatchSize} 章 · 剩余约 ${remainingCalls} 次调用`,
+    `Inferring blueprints for ${enRange} · ${adaptiveMaxBatchSize}/batch · ~${remainingCalls} ${pluralEn(remainingCalls, 'call')} left`,
+    `${jaRange}のブループリントを抽出中 · 現在${adaptiveMaxBatchSize}章/回 · 残り約${remainingCalls}回`,
+  )
+}
+
+function formatBlueprintDownscaleActivityText(
+  locale: ErrorDisplayLocale,
+  adaptiveMaxBatchSize: number,
+  remainingCalls: number,
+): string {
+  return selectCopy(
+    locale,
+    `单次输出接近上限，已降至每批 ${adaptiveMaxBatchSize} 章 · 剩余约 ${remainingCalls} 次调用`,
+    `Output limit reached; downscaled to ${adaptiveMaxBatchSize}/batch · ~${remainingCalls} ${pluralEn(remainingCalls, 'call')} left`,
+    `出力上限に近づいたため${adaptiveMaxBatchSize}章/回へ調整 · 残り約${remainingCalls}回`,
+  )
+}
+
+function formatBlueprintDownscaleLog(
+  locale: ImportRunLocale,
+  adaptiveMaxBatchSize: number,
+  remainingCalls: number,
+): string {
+  return localize(
+    locale,
+    `已自动降至每批 ${adaptiveMaxBatchSize} 章继续推演，剩余约 ${remainingCalls} 次调用`,
+    `Downscaled to ${adaptiveMaxBatchSize} ${pluralEn(adaptiveMaxBatchSize, 'chapter')} per batch; ~${remainingCalls} ${pluralEn(remainingCalls, 'call')} remaining.`,
+  )
 }
 
 export type ImportRecordKey = Extract<MessageKey, `error.importRecord${string}`>
@@ -221,16 +370,12 @@ function splitContiguousBatches(
   return batches
 }
 
-function planPendingBlueprintBatches(
-  chapters: ImportRunChapterSnapshot[],
-  options: {
-    splitBatches: ReadonlyMap<string, number>
-    activeBatchId?: string
-    planSegment: (segment: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
-  },
-): ImportRunChapterSnapshot[][] {
+function blueprintSegmentCuts(
+  splitBatches: ReadonlyMap<string, number>,
+  activeBatchId?: string,
+): Set<number> {
   const cuts = new Set<number>()
-  for (const [batchId, splitAt] of options.splitBatches) {
+  for (const [batchId, splitAt] of splitBatches) {
     const parsed = parseImportRunChapterBatchCheckpointId(batchId)
     if (!parsed || parsed.contentFingerprintPrefixes.length <= 1) continue
     if (splitAt <= 0 || splitAt >= parsed.contentFingerprintPrefixes.length) continue
@@ -238,13 +383,44 @@ function planPendingBlueprintBatches(
     cuts.add(parsed.startChapter + splitAt - 1)
     cuts.add(parsed.endChapter)
   }
-  const activeRange = options.activeBatchId
-    ? parseImportRunChapterBatchCheckpointId(options.activeBatchId)
+  const activeRange = activeBatchId
+    ? parseImportRunChapterBatchCheckpointId(activeBatchId)
     : null
   if (activeRange) {
     if (activeRange.startChapter > 1) cuts.add(activeRange.startChapter - 1)
     cuts.add(activeRange.endChapter)
   }
+  return cuts
+}
+
+function nextPendingBlueprintSegment(
+  chapters: readonly ImportRunChapterSnapshot[],
+  cuts: ReadonlySet<number>,
+): ImportRunChapterSnapshot[] {
+  const segment: ImportRunChapterSnapshot[] = []
+  for (const chapter of chapters) {
+    const previous = segment.at(-1)
+    if (previous && (chapter.number !== previous.number + 1 || cuts.has(previous.number))) {
+      break
+    }
+    segment.push(chapter)
+  }
+  return segment
+}
+
+function planPendingBlueprintBatches(
+  chapters: ImportRunChapterSnapshot[],
+  options: {
+    splitBatches: ReadonlyMap<string, number>
+    activeBatchId?: string
+    planSegment: (
+      segment: ImportRunChapterSnapshot[],
+      priorPlannedChapterNumbers: readonly number[],
+    ) => ImportRunChapterSnapshot[][]
+    priorPlannedChapterNumbers?: readonly number[]
+  },
+): ImportRunChapterSnapshot[][] {
+  const cuts = blueprintSegmentCuts(options.splitBatches, options.activeBatchId)
 
   const segments: ImportRunChapterSnapshot[][] = []
   let current: ImportRunChapterSnapshot[] = []
@@ -258,13 +434,16 @@ function planPendingBlueprintBatches(
   }
   if (current.length > 0) segments.push(current)
 
+  const priorPlanned = [...(options.priorPlannedChapterNumbers ?? [])]
   const batches: ImportRunChapterSnapshot[][] = []
   for (const segment of segments) {
     if (options.activeBatchId && createImportRunChapterBatchCheckpointId(segment) === options.activeBatchId) {
       batches.push(segment)
+      for (const chapter of segment) priorPlanned.push(chapter.number)
       continue
     }
-    batches.push(...options.planSegment(segment))
+    batches.push(...options.planSegment(segment, priorPlanned))
+    for (const chapter of segment) priorPlanned.push(chapter.number)
   }
   return batches
 }
@@ -372,53 +551,79 @@ export class ImportRunOrchestrator {
     // i18n-exempt: 步骤按阶段顺序执行，前一步不推进阶段就会抛错停下工作流，阶段只进不退，到不了这里
     if (run.stage !== requestedStage) throw new Error(`Import run is waiting at ${run.stage}, not ${requestedStage}.`)
 
+    const stageTracker: { current: ImportRunStage } = { current: requestedStage }
     try {
       switch (requestedStage) {
         case 'knowledge':
-          await this.executeKnowledge(run, execution, context, callbacks)
+          await this.executeKnowledge(run, execution, context, callbacks, stageTracker)
           return
         case 'global':
-          await this.executeGlobal(run, execution, context, callbacks)
+          await this.executeGlobal(run, execution, context, callbacks, stageTracker)
           return
         case 'style':
-          await this.executeStyle(run, execution, context, callbacks)
+          await this.executeStyle(run, execution, context, callbacks, stageTracker)
           return
         case 'blueprints':
-          await this.executeBlueprints(run, execution, context, callbacks)
+          await this.executeBlueprints(run, execution, context, callbacks, stageTracker)
           return
         case 'author-commit':
-          await this.executeAuthorCommit(run, execution, context, callbacks)
+          await this.executeAuthorCommit(run, execution, context, callbacks, stageTracker)
           return
         case 'author-publish':
         case 'author-postprocess':
-          await this.executeAuthorProjection(run, execution, context, callbacks, requestedStage)
+          await this.executeAuthorProjection(run, execution, context, callbacks, requestedStage, stageTracker)
           return
         case 'refresh':
           await this.executeRefresh(run, execution, context, callbacks)
       }
     } catch (error) {
       if (execution.lost) throw error
-      if (cancellationRequested(context) && isWorkflowCancellation(error)) {
-        await context.cancellationRequest?.catch(() => undefined)
+      const isCancelStop = cancellationRequested(context) && isWorkflowCancellation(error)
+      const isPauseStop = !isCancelStop && error instanceof ImportSafePauseRequestedError && pauseRequested(context)
+      if (isCancelStop || isPauseStop) {
+        if (isCancelStop) await context.cancellationRequest?.catch(() => undefined)
         try {
           const durableRun = await this.dependencies.getRun(runId)
           if (durableRun?.status !== 'cancelled') {
             execution.current = await this.dependencies.renewExecution(runId, execution.current)
             await this.dependencies.cancelAtBoundary(runId, execution.current)
           }
+          if (context.data) context.data.importBoundaryCancelled = true
         } catch (leaseError) {
           execution.lost = leaseError
+          if (isPauseStop) {
+            if (context.data) {
+              delete context.data.pausedAtSafeBoundary
+              delete context.data.importBoundaryCancelled
+            }
+            try {
+              execution.current = await this.dependencies.renewExecution(runId, execution.current)
+              await this.dependencies.fail(runId, stageTracker.current, importFailureRecordOf(reasonOf(leaseError)), execution.current)
+            } catch (failError) {
+              execution.lost = failError
+            }
+            throw leaseError
+          }
           throw error
         }
-        stopIfCancelled(context, run.locale)
+        if (cancellationRequested(context)) {
+          await context.cancellationRequest?.catch(() => undefined)
+          if (context.data) delete context.data.pausedAtSafeBoundary
+          stopIfCancelled(context, run.locale)
+        }
+        if (isPauseStop) {
+          markPausedAtSafeBoundary(context)
+          stopIfPaused(context, run.locale)
+        }
       } else {
-        const code = IMPORT_GENERATION_STAGES.has(requestedStage) ? errorCodeOf(error instanceof Error ? error.message : error) : undefined
+        const failedStage = stageTracker.current
+        const code = IMPORT_GENERATION_STAGES.has(failedStage) ? errorCodeOf(error instanceof Error ? error.message : error) : undefined
         const stopped = code ? importStopFailure(code, false, run.purpose) : undefined
         if (stopped) callbacks.log(localize(run.locale, `导入停止原因：${code}`, `Import stop reason: ${code}`))
         const failure = stopped ? authorError(this.dependencies.interfaceLocale, stopped) : error
         try {
           execution.current = await this.dependencies.renewExecution(runId, execution.current)
-          await this.dependencies.fail(runId, requestedStage, importFailureRecordOf(reasonOf(failure)), execution.current)
+          await this.dependencies.fail(runId, failedStage, importFailureRecordOf(reasonOf(failure)), execution.current)
         } catch (leaseError) {
           execution.lost = leaseError
           throw failure
@@ -429,11 +634,50 @@ export class ImportRunOrchestrator {
     }
   }
 
+  private async advanceStageAndPauseIfRequested(
+    run: ImportRunSnapshot,
+    completedStage: Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed' | 'refresh'>,
+    stageTracker: { current: ImportRunStage },
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+  ): Promise<void> {
+    const next = nextStage(run, completedStage)
+    await this.dependencies.advanceStage(run.id, completedStage, next, execution.current)
+    stageTracker.current = next
+    if (next === 'refresh' || next === 'completed') return
+    stopIfCancelled(context, run.locale)
+    if (!pauseRequested(context)) return
+    try {
+      execution.current = await this.dependencies.renewExecution(run.id, execution.current)
+      await this.dependencies.cancelAtBoundary(run.id, execution.current)
+    } catch (pauseError) {
+      if (context.data) {
+        delete context.data.pausedAtSafeBoundary
+        delete context.data.importBoundaryCancelled
+      }
+      throw pauseError
+    }
+    if (context.data) context.data.importBoundaryCancelled = true
+    if (cancellationRequested(context)) {
+      await context.cancellationRequest?.catch(() => undefined)
+      if (context.data) delete context.data.pausedAtSafeBoundary
+      stopIfCancelled(context, run.locale)
+    }
+    markPausedAtSafeBoundary(context)
+    callbacks.log(localize(
+      run.locale,
+      '已完成当前阶段并保存进度，导入已停在安全断点。',
+      'Current stage saved; import paused at a safe checkpoint.',
+    ))
+  }
+
   private async executeKnowledge(
     initialRun: ImportRunSnapshot,
     execution: ImportRunExecutionState,
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
   ): Promise<void> {
     let run = initialRun
     let after = 0
@@ -444,6 +688,7 @@ export class ImportRunOrchestrator {
         const checkpoint = createImportRunChapterBatchCheckpointId(batch)
         if (!run.completedBatches.knowledge?.includes(checkpoint)) {
           stopIfCancelled(context, run.locale)
+          stopIfPaused(context, run.locale)
           for (const chapter of batch) {
             execution.current = await this.dependencies.renewExecution(run.id, execution.current)
             await this.withLeaseHeartbeat(
@@ -465,13 +710,18 @@ export class ImportRunOrchestrator {
         visited += batch.length
         callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
         stopIfCancelled(context, run.locale)
+        if (visited < run.totalChapters) {
+          stopIfPaused(context, run.locale)
+        }
       }
-      after = page.at(-1)!.number
+      const nextAfter = page.at(-1)!.number
+      if (nextAfter <= after) break
+      after = nextAfter
       page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
     }
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    await this.dependencies.advanceStage(run.id, 'knowledge', nextStage(run, 'knowledge'), execution.current)
+    await this.advanceStageAndPauseIfRequested(run, 'knowledge', stageTracker, execution, context, callbacks)
   }
 
   private async representativeChapters(
@@ -611,9 +861,16 @@ export class ImportRunOrchestrator {
     return { run: committed.run, execution: execution.current }
   }
 
-  private async executeGlobal(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+  private async executeGlobal(
+    run: ImportRunSnapshot,
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
+  ) {
     if (!run.completedBatches.global?.includes('done')) {
       stopIfCancelled(context, run.locale)
+      stopIfPaused(context, run.locale)
       const sample = await this.representativeChapters(run.id, true)
       const committed = await this.executeDurableEffect(
         run, execution, 'global', 'done', 'global-facts', 'project-global-facts',
@@ -630,12 +887,19 @@ export class ImportRunOrchestrator {
     stopIfCancelled(context, run.locale)
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    await this.dependencies.advanceStage(run.id, 'global', nextStage(run, 'global'), execution.current)
+    await this.advanceStageAndPauseIfRequested(run, 'global', stageTracker, execution, context, callbacks)
   }
 
-  private async executeStyle(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+  private async executeStyle(
+    run: ImportRunSnapshot,
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
+  ) {
     if (!run.completedBatches.style?.includes('done')) {
       stopIfCancelled(context, run.locale)
+      stopIfPaused(context, run.locale)
       const sample = await this.representativeChapters(run.id)
       const committed = await this.executeDurableEffect(
         run, execution, 'style', 'done', 'writing-style', 'project-writing-style',
@@ -648,7 +912,7 @@ export class ImportRunOrchestrator {
     stopIfCancelled(context, run.locale)
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    await this.dependencies.advanceStage(run.id, 'style', nextStage(run, 'style'), execution.current)
+    await this.advanceStageAndPauseIfRequested(run, 'style', stageTracker, execution, context, callbacks)
   }
 
   private async blueprintChapterFilter(): Promise<(chapter: ImportRunChapterSnapshot) => boolean> {
@@ -656,9 +920,16 @@ export class ImportRunOrchestrator {
     return chapter => !existing.has(chapter.number)
   }
 
-  private async executeBlueprints(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+  private async executeBlueprints(
+    run: ImportRunSnapshot,
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
+  ) {
     const initialSplitBatches = run.splitBlueprintBatches
     const initialActiveBatch = run.activeBlueprintBatch
+    const initialDownscaledCaps = run.downscaledBlueprintBatchCaps
     const committedIds = run.completedBatches.blueprints ?? []
     const committedSet = new Set(committedIds)
     const preparedIds = (run.preparedBlueprintBatches ?? []).filter(checkpoint => !committedSet.has(checkpoint))
@@ -686,88 +957,232 @@ export class ImportRunOrchestrator {
     let activeBatchId = candidateActiveBatch && !checkpointedSet.has(candidateActiveBatch)
       ? candidateActiveBatch
       : undefined
-    const planSegment = (segment: ImportRunChapterSnapshot[]) => (
-      this.dependencies.planBlueprintBatches
-        ? this.dependencies.planBlueprintBatches(segment)
-        : splitContiguousBatches(segment, IMPORT_BLUEPRINT_BATCH_SIZE)
-    )
+    const runWithInitialLedger: ImportRunSnapshot = {
+      ...run,
+      ...(initialSplitBatches && !run.splitBlueprintBatches ? { splitBlueprintBatches: initialSplitBatches } : {}),
+      ...(initialActiveBatch && !run.activeBlueprintBatch ? { activeBlueprintBatch: initialActiveBatch } : {}),
+      ...(initialDownscaledCaps && !run.downscaledBlueprintBatchCaps
+        ? { downscaledBlueprintBatchCaps: initialDownscaledCaps }
+        : {}),
+    }
+    const isPending = (chapter: ImportRunChapterSnapshot) => uncommitted(chapter) && needsBlueprint(chapter)
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
-    if (this.dependencies.planBlueprintBatches && page.length > 0) {
-      planPendingBlueprintBatches(
-        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
-        { splitBatches, activeBatchId, planSegment },
+    let firstPagePending = page.filter(isPending)
+    while (page.length > 0 && firstPagePending.length === 0) {
+      stopIfCancelled(context, run.locale)
+      if (page.length < IMPORT_CHAPTER_PAGE_SIZE) {
+        page = []
+        break
+      }
+      const nextAfter = page.at(-1)!.number
+      if (nextAfter <= after) {
+        page = []
+        break
+      }
+      after = nextAfter
+      page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
+      firstPagePending = page.filter(isPending)
+    }
+    const displayLocale = errorLocaleForRun(run.locale, this.dependencies.interfaceLocale)
+    let remainingPendingNumbers = firstPagePending.map(chapter => chapter.number)
+    let contiguousPending = firstPagePending.length > 0
+    let lastPendingNumber = firstPagePending[0]?.number ?? 0
+    for (let index = 1; index < firstPagePending.length; index += 1) {
+      const chapterNumber = firstPagePending[index]!.number
+      if (chapterNumber !== lastPendingNumber + 1) {
+        contiguousPending = false
+      }
+      lastPendingNumber = chapterNumber
+    }
+    if (page.length === IMPORT_CHAPTER_PAGE_SIZE) {
+      let scanAfter = page.at(-1)!.number
+      let scanPage = await this.dependencies.listChapters(run.id, scanAfter, IMPORT_CHAPTER_PAGE_SIZE)
+      while (scanPage.length > 0) {
+        stopIfCancelled(context, run.locale)
+        stopIfPaused(context, run.locale)
+        for (const chapter of scanPage) {
+          if (!isPending(chapter)) continue
+          remainingPendingNumbers.push(chapter.number)
+          if (contiguousPending && chapter.number !== lastPendingNumber + 1) {
+            contiguousPending = false
+          }
+          lastPendingNumber = chapter.number
+        }
+        if (scanPage.length < IMPORT_CHAPTER_PAGE_SIZE) break
+        const nextAfter = scanPage.at(-1)!.number
+        if (nextAfter <= scanAfter) break
+        scanAfter = nextAfter
+        scanPage = await this.dependencies.listChapters(run.id, scanAfter, IMPORT_CHAPTER_PAGE_SIZE)
+      }
+    }
+    if (page.length > 0 && this.dependencies.prepareBlueprintPlanning) {
+      await this.dependencies.prepareBlueprintPlanning(
+        runWithInitialLedger,
+        contiguousPending ? firstPagePending[0]!.number : undefined,
       )
+    }
+    const resolvedInitialCap = page.length > 0
+      ? this.dependencies.resolveInitialBlueprintBatchCap?.(runWithInitialLedger)
+      : undefined
+    let adaptiveMaxBatchSize = typeof resolvedInitialCap === 'number'
+      && Number.isSafeInteger(resolvedInitialCap)
+      && resolvedInitialCap >= 1
+      ? Math.min(IMPORT_BLUEPRINT_BATCH_SIZE, resolvedInitialCap)
+      : IMPORT_BLUEPRINT_BATCH_SIZE
+    const planSegment = (
+      segment: ImportRunChapterSnapshot[],
+      priorPlannedChapterNumbers: readonly number[],
+      onlyFirstBatch = false,
+    ) => (
+      this.dependencies.planBlueprintBatches
+        ? this.dependencies.planBlueprintBatches(
+            segment,
+            priorPlannedChapterNumbers,
+            adaptiveMaxBatchSize,
+            onlyFirstBatch ? { onlyFirstBatch: true } : undefined,
+          )
+        : splitContiguousBatches(segment, adaptiveMaxBatchSize)
+    )
+    if (this.dependencies.planBlueprintBatches && page.length > 0) {
+      const preflightPriorPlanned: number[] = []
+      planPendingBlueprintBatches(
+        firstPagePending,
+        { splitBatches, activeBatchId, planSegment, priorPlannedChapterNumbers: preflightPriorPlanned },
+      )
+      for (const chapter of firstPagePending) preflightPriorPlanned.push(chapter.number)
       if (page.length === IMPORT_CHAPTER_PAGE_SIZE) {
         let preflightAfter = page.at(-1)!.number
         let preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
         while (preflightPage.length > 0) {
+          stopIfCancelled(context, run.locale)
+          stopIfPaused(context, run.locale)
+          const pendingPreflight = preflightPage.filter(isPending)
           planPendingBlueprintBatches(
-            preflightPage.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
-            { splitBatches, activeBatchId, planSegment },
+            pendingPreflight,
+            { splitBatches, activeBatchId, planSegment, priorPlannedChapterNumbers: preflightPriorPlanned },
           )
-          preflightAfter = preflightPage.at(-1)!.number
+          for (const chapter of pendingPreflight) preflightPriorPlanned.push(chapter.number)
+          if (preflightPage.length < IMPORT_CHAPTER_PAGE_SIZE) break
+          const nextPreflightAfter = preflightPage.at(-1)!.number
+          if (nextPreflightAfter <= preflightAfter) break
+          preflightAfter = nextPreflightAfter
           preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
         }
       }
     }
-    while (page.length > 0) {
-      const pendingBatches = planPendingBlueprintBatches(
-        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
-        { splitBatches, activeBatchId, planSegment },
-      )
-      while (pendingBatches.length > 0) {
-        const batch = pendingBatches.shift()!
-        const checkpoint = createImportRunChapterBatchCheckpointId(batch)
-        const persistedSplitAt = splitBatches.get(checkpoint)
-        if (
-          batch.length > 1
-          && persistedSplitAt !== undefined
-          && persistedSplitAt > 0
-          && persistedSplitAt < batch.length
-        ) {
-          pendingBatches.unshift(batch.slice(0, persistedSplitAt), batch.slice(persistedSplitAt))
-          continue
-        }
-        stopIfCancelled(context, run.locale)
-        try {
-          const result = await this.executeDurableEffect(
-            run,
-            execution,
-            'blueprints',
-            checkpoint,
-            `blueprints:${checkpoint}`,
-            'chapter-blueprint-range',
-            commit => this.dependencies.inferBlueprints(batch, checkpoint, run, commit),
-          )
-          run = result.run
-          execution.current = result.execution
-          if (checkpoint === activeBatchId) activeBatchId = undefined
-          visited += batch.length
-          callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
-          stopIfCancelled(context, run.locale)
-        } catch (error) {
-          if (
-            isImportBlueprintBatchSplitRequestedError(error)
-            && batch.length > 1
-            && error.splitAt > 0
-            && error.splitAt < batch.length
-          ) {
-            stopIfCancelled(context, run.locale)
-            splitBatches.set(checkpoint, error.splitAt)
-            if (checkpoint === activeBatchId) activeBatchId = undefined
-            pendingBatches.unshift(batch.slice(0, error.splitAt), batch.slice(error.splitAt))
-            continue
+    let recentlyDownscaled = false
+    try {
+      while (page.length > 0) {
+        let remainingInPage = page.filter(isPending)
+        const trackedPending = new Set(remainingPendingNumbers)
+        let mergedPending = false
+        for (const chapter of remainingInPage) {
+          if (!trackedPending.has(chapter.number)) {
+            remainingPendingNumbers.push(chapter.number)
+            trackedPending.add(chapter.number)
+            mergedPending = true
           }
-          throw error
         }
+        if (mergedPending) remainingPendingNumbers.sort((left, right) => left - right)
+        while (remainingInPage.length > 0) {
+          stopIfCancelled(context, run.locale)
+          stopIfPaused(context, run.locale)
+          const cuts = blueprintSegmentCuts(splitBatches, activeBatchId)
+          const firstSegment = nextPendingBlueprintSegment(remainingInPage, cuts)
+          let batch: ImportRunChapterSnapshot[]
+          if (activeBatchId && createImportRunChapterBatchCheckpointId(firstSegment) === activeBatchId) {
+            batch = firstSegment
+          } else {
+            const candidate = firstSegment.slice(0, adaptiveMaxBatchSize)
+            const planned = planSegment(candidate, [], true)
+            batch = planned[0] && planned[0].length > 0 ? planned[0] : candidate
+          }
+          const checkpoint = createImportRunChapterBatchCheckpointId(batch)
+          const remainingCalls = countBlueprintRemainingCalls(
+            remainingPendingNumbers,
+            adaptiveMaxBatchSize,
+            splitBatches,
+            activeBatchId,
+          )
+          callbacks.setActivityText?.(formatBlueprintBatchActivityText(
+            displayLocale,
+            batch,
+            adaptiveMaxBatchSize,
+            remainingCalls,
+            recentlyDownscaled,
+          ))
+          try {
+            const result = await this.executeDurableEffect(
+              run,
+              execution,
+              'blueprints',
+              checkpoint,
+              `blueprints:${checkpoint}`,
+              'chapter-blueprint-range',
+              commit => this.dependencies.inferBlueprints(batch, checkpoint, run, commit),
+            )
+            run = result.run
+            execution.current = result.execution
+            recentlyDownscaled = false
+            if (checkpoint === activeBatchId) activeBatchId = undefined
+            const committedNumbers = new Set(batch.map(item => item.number))
+            remainingInPage = remainingInPage.filter(item => !committedNumbers.has(item.number))
+            remainingPendingNumbers = remainingPendingNumbers.filter(number => !committedNumbers.has(number))
+            visited += batch.length
+            callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
+            stopIfCancelled(context, run.locale)
+            if (remainingPendingNumbers.length > 0) {
+              stopIfPaused(context, run.locale)
+            }
+          } catch (error) {
+            if (
+              isImportBlueprintBatchSplitRequestedError(error)
+              && batch.length > 1
+              && error.splitAt > 0
+              && error.splitAt < batch.length
+            ) {
+              stopIfCancelled(context, run.locale)
+              splitBatches.set(checkpoint, error.splitAt)
+              adaptiveMaxBatchSize = Math.min(
+                adaptiveMaxBatchSize,
+                deriveBlueprintSplitBatchCap(batch.length, error.splitAt),
+              )
+              if (checkpoint === activeBatchId) activeBatchId = undefined
+              recentlyDownscaled = true
+              const nextCalls = countBlueprintRemainingCalls(
+                remainingPendingNumbers,
+                adaptiveMaxBatchSize,
+                splitBatches,
+                activeBatchId,
+              )
+              callbacks.setActivityText?.(formatBlueprintDownscaleActivityText(
+                displayLocale,
+                adaptiveMaxBatchSize,
+                nextCalls,
+              ))
+              callbacks.log(formatBlueprintDownscaleLog(
+                run.locale,
+                adaptiveMaxBatchSize,
+                nextCalls,
+              ))
+              stopIfPaused(context, run.locale)
+              continue
+            }
+            throw error
+          }
+        }
+        const nextAfter = page.at(-1)!.number
+        if (nextAfter <= after) break
+        after = nextAfter
+        page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
       }
-      after = page.at(-1)!.number
-      page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
+    } finally {
+      callbacks.setActivityText?.(undefined)
     }
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    await this.dependencies.advanceStage(run.id, 'blueprints', nextStage(run, 'blueprints'), execution.current)
+    await this.advanceStageAndPauseIfRequested(run, 'blueprints', stageTracker, execution, context, callbacks)
   }
 
   private async executeAuthorCommit(
@@ -775,10 +1190,12 @@ export class ImportRunOrchestrator {
     execution: ImportRunExecutionState,
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
   ): Promise<void> {
     let run = initialRun
     if (!run.completedBatches['author-commit']?.includes('done')) {
       stopIfCancelled(context, run.locale)
+      stopIfPaused(context, run.locale)
       const commitAuthorManuscript = requiredDependency(
         this.dependencies.commitAuthorManuscript,
         'commitAuthorManuscript',
@@ -799,7 +1216,7 @@ export class ImportRunOrchestrator {
     stopIfCancelled(context, run.locale)
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    await this.dependencies.advanceStage(run.id, 'author-commit', nextStage(run, 'author-commit'), execution.current)
+    await this.advanceStageAndPauseIfRequested(run, 'author-commit', stageTracker, execution, context, callbacks)
   }
 
   private async executeAuthorProjection(
@@ -808,6 +1225,7 @@ export class ImportRunOrchestrator {
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
     stage: 'author-publish' | 'author-postprocess',
+    stageTracker: { current: ImportRunStage },
   ): Promise<void> {
     let run = initialRun
     const getReceipt = requiredDependency(
@@ -833,6 +1251,7 @@ export class ImportRunOrchestrator {
         const checkpoint = `chapter:${chapter.number}`
         if (!run.completedBatches[stage]?.includes(checkpoint)) {
           stopIfCancelled(context, run.locale)
+          stopIfPaused(context, run.locale)
           const draft = draftsByChapter.get(chapter.number)
           if (!draft) {
             throw importRecordError(
@@ -866,13 +1285,18 @@ export class ImportRunOrchestrator {
         visited += 1
         callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
         stopIfCancelled(context, run.locale)
+        if (visited < run.totalChapters) {
+          stopIfPaused(context, run.locale)
+        }
       }
-      after = page.at(-1)!.number
+      const nextAfter = page.at(-1)!.number
+      if (nextAfter <= after) break
+      after = nextAfter
       page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
     }
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    await this.dependencies.advanceStage(run.id, stage, nextStage(run, stage), execution.current)
+    await this.advanceStageAndPauseIfRequested(run, stage, stageTracker, execution, context, callbacks)
   }
 
   private async executeRefresh(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {

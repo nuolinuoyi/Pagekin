@@ -1,11 +1,11 @@
 import type { LocalizedText } from '../../../i18n/core'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, CircleCheck, CircleMinus, CircleX, TriangleAlert } from 'lucide-react'
+import { ChevronRight, CircleCheck, CircleMinus, CircleX, Pause, TriangleAlert } from 'lucide-react'
 import { finalizationGap, finalizationGapLabel } from '../../../shared/finalization-gap'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useStageStore, type RunSheetTab, type StageSheet } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
+import { isPausedAtSafeBoundary, useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
 import { projectRuns } from '../../run/run-output'
 import { useRunRecovery, type RunRecovery } from '../../run/use-run-recovery'
 import { useKnowledgeRebuild } from '../../../stores/knowledge-rebuild-store'
@@ -15,10 +15,12 @@ import { EmptyState } from '../../ui/EmptyState'
 import { Sheet } from '../../ui/Sheet'
 import { KnowledgeRebuildCard } from './KnowledgeRebuildCard'
 import { KnowledgeTidyCard } from './KnowledgeTidyCard'
+import { CharacterRepairCard } from './CharacterRepairCard'
 import { RunCard, RunDetails } from './RunCard'
 import { RunDiagnostics } from './RunDiagnostics'
 import { RunRecoveryList } from './RunRecoveryList'
 import { clockTime } from './run-format'
+import { useCharacterRepairs } from './use-character-repairs'
 import { refreshShortDraftConfirmation, useShortDraftConfirmationState } from './use-short-draft-confirmation'
 
 const TABS: { id: RunSheetTab; label: [string, string, string] }[] = [
@@ -71,6 +73,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
 }) {
   const tidy = useKnowledgeTidy()
   const rebuild = useKnowledgeRebuild()
+  const repairs = useCharacterRepairs()
   const ordered = [...runs].sort((a, b) => (ATTENTION[a.status] ?? 9) - (ATTENTION[b.status] ?? 9))
   const showLast = ordered.length === 0 && last !== undefined
   const confirmationState = useShortDraftConfirmationState(showLast ? last : undefined)
@@ -80,7 +83,11 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
     }
   }, [showLast, last?.status, recovery.generationError])
   const primaryId = ordered[0]?.status === 'waiting' ? ordered[0].id : undefined
-  const nothing = !tidy && !rebuild && ordered.length === 0 && !showLast && !recovery.entries.length && !recovery.generationError && !recovery.candidateError
+  const lastHoldsPrimary = showLast && (
+    last.status === 'failed'
+    || (last.type === 'novel_import' && last.status === 'cancelled')
+  )
+  const nothing = !tidy && !rebuild && ordered.length === 0 && !showLast && !recovery.entries.length && !recovery.generationError && !recovery.candidateError && repairs.records.length === 0 && !repairs.loadError
   if (nothing) {
     return (
       <EmptyState
@@ -98,22 +105,25 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
       {ordered.map(run => <RunCard key={run.id} run={run} focused={run.id === focusRunId} primary={run.id === primaryId} />)}
       {rebuild && <KnowledgeRebuildCard progress={rebuild} />}
       {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run', '前回の実行')} primary confirmationActive={confirmationState !== 'inactive'} />}
+      {(repairs.records.length > 0 || repairs.loadError) && <CharacterRepairCard repairs={repairs} primary={!primaryId && !lastHoldsPrimary && ordered.length === 0} />}
       <RunRecoveryList recovery={recovery} liveRuns={runs} />
     </div>
   )
 }
 
-function HistoryIcon({ status, gap }: { status: WorkflowRun['status']; gap: boolean }) {
-  if (gap || status === 'awaiting_confirmation') return <TriangleAlert className="run-step-icon" data-tone="warn" size={16} aria-hidden />
-  if (status === 'completed') return <CircleCheck className="run-step-icon" data-tone="ok" size={16} aria-hidden />
-  if (status === 'cancelled') return <CircleMinus className="run-step-icon" data-tone="todo" size={16} aria-hidden />
+function HistoryIcon({ run, gap }: { run: WorkflowRun; gap: boolean }) {
+  if (gap || run.status === 'awaiting_confirmation') return <TriangleAlert className="run-step-icon" data-tone="warn" size={16} aria-hidden />
+  if (run.status === 'completed') return <CircleCheck className="run-step-icon" data-tone="ok" size={16} aria-hidden />
+  if (isPausedAtSafeBoundary(run)) return <Pause className="run-step-icon" data-tone="todo" size={16} aria-hidden />
+  if (run.status === 'cancelled') return <CircleMinus className="run-step-icon" data-tone="todo" size={16} aria-hidden />
   return <CircleX className="run-step-icon" data-tone="danger" size={16} aria-hidden />
 }
 
-function historyOutcome(status: WorkflowRun['status'], text: LocalizedText): string {
-  if (status === 'completed') return text('已完成，', 'Complete, ', '完了、')
-  if (status === 'awaiting_confirmation') return text('待确认，', 'Needs confirmation, ', '確認待ち、')
-  if (status === 'cancelled') return text('已取消，', 'Cancelled, ', 'キャンセル済み、')
+function historyOutcome(run: WorkflowRun, text: LocalizedText): string {
+  if (run.status === 'completed') return text('已完成，', 'Complete, ', '完了、')
+  if (run.status === 'awaiting_confirmation') return text('待确认，', 'Needs confirmation, ', '確認待ち、')
+  if (isPausedAtSafeBoundary(run)) return text('已暂停，', 'Paused, ', '一時停止、')
+  if (run.status === 'cancelled') return text('已取消，', 'Cancelled, ', 'キャンセル済み、')
   return text('未完成，', 'Did not finish, ', '未完了、')
 }
 
@@ -144,12 +154,12 @@ function RunHistory({ runs, focusRunId, text }: { runs: WorkflowRun[]; focusRunI
         return (
           <li key={run.id} ref={open ? focused : undefined} className="run-history-item" data-open={open || undefined}>
             <button type="button" className="run-history-row pi-focusable" aria-expanded={open} onClick={() => setOpenId(open ? undefined : run.id)}>
-              <HistoryIcon status={run.status} gap={gap !== null} />
+              <HistoryIcon run={run} gap={gap !== null} />
               <span className="run-history-title">{run.title}</span>
               <span className="run-history-meta">
                 {gap ? finalizationGapLabel(gap, text)
                   : run.status === 'awaiting_confirmation' ? text('待确认', 'Needs confirmation', '確認待ち')
-                    : <><span className="run-visually-hidden">{historyOutcome(run.status, text)}</span>{done}/{run.steps.length}</>}
+                    : <><span className="run-visually-hidden">{historyOutcome(run, text)}</span>{done}/{run.steps.length}</>}
                 {' · '}{clockTime(run.createdAt, locale)}
               </span>
               <ChevronRight className="run-step-chevron" size={14} aria-hidden />

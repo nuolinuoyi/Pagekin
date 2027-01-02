@@ -1,13 +1,40 @@
 import type { GenerationTask } from '../generation/generation-harness'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
-import { planBlueprintInferenceBatches, utf8ByteLength } from '../../shared/finalized-blueprint-inference'
+import {
+  planBlueprintInferenceBatches,
+  resolveInitialBlueprintBatchSize,
+  utf8ByteLength,
+} from '../../shared/finalized-blueprint-inference'
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../shared/generation-owner-contract'
 import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../shared/import-run'
-import { resolveOperationContextWindowTokens } from '../model-routing'
+import type { ModelProfile } from '../../shared/ipc-channels'
+import { computeModelExecutionRevision } from '../../shared/model-execution-revision'
+import { contextWindowOutputCap, resolveContextWindow } from '../../shared/model-profile-draft'
+import {
+  availableGenerationModelId,
+  parseStageModelIds,
+  routeStageModel,
+  stageOfOperation,
+  type StageModelIds,
+} from '../../shared/model-stage-routing'
+import {
+  resolveModelProfileBudgetCapabilities,
+  resolveModelProfileCapabilities,
+  resolveModelProfileReasoningMapping,
+} from '../../shared/provider-presets'
+import {
+  hasPresetReasoningMapping,
+  isAutoProbeRecordFresh,
+  isMatchingAutoProbeRecord,
+} from '../../shared/reasoning-auto-probe'
+import { resolveReasoningPolicy } from '../../shared/reasoning-policy'
+import type { CreativeStrategy, GenerationReasoningStage } from '../../shared/reasoning-types'
+import { useLLMStore } from '../../stores/llm-store'
+import { useProjectStore } from '../../stores/project-store'
 import { blueprintCastGuidance, promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
-import type { ChapterBlueprint } from './directory-workflow'
 
 const TEMPLATE_BASE_OVERHEAD_BYTES = 4096
 const NOVEL_CONFIG_SUMMARY_PLACEHOLDER = '{{novel_config_summary}}'
@@ -15,6 +42,10 @@ const CHAPTER_CONTENT_PLACEHOLDER = '{{chapter_content}}'
 const NOVEL_CONFIG_SUMMARY_PLACEHOLDER_BYTES = utf8ByteLength(NOVEL_CONFIG_SUMMARY_PLACEHOLDER)
 const CHAPTER_CONTENT_PLACEHOLDER_BYTES = utf8ByteLength(CHAPTER_CONTENT_PLACEHOLDER)
 const MAX_PRIOR_BLUEPRINTS = 10
+export const ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES: Readonly<Record<WritingLanguage, number>> = Object.freeze({
+  'zh-CN': 768,
+  'en-US': 512,
+})
 
 export interface BlueprintInferenceChapter {
   number: number
@@ -23,13 +54,219 @@ export interface BlueprintInferenceChapter {
   wordCount: number
 }
 
+export interface PriorBlueprintSummary {
+  readonly chapterNumber: number
+  readonly title: string
+  readonly keyEvents: string
+  readonly purpose?: string
+  readonly endState?: string
+}
+
+export function mergePriorBlueprints(
+  frozenPrior: readonly PriorBlueprintSummary[] | undefined,
+  validatedPrefix: readonly PriorBlueprintSummary[],
+  beforeChapterNumber?: number,
+): PriorBlueprintSummary[] {
+  const byChapter = new Map<number, PriorBlueprintSummary>()
+  for (const item of frozenPrior ?? []) {
+    if (beforeChapterNumber !== undefined && item.chapterNumber >= beforeChapterNumber) continue
+    byChapter.set(item.chapterNumber, item)
+  }
+  for (const item of validatedPrefix) {
+    if (beforeChapterNumber !== undefined && item.chapterNumber >= beforeChapterNumber) continue
+    byChapter.set(item.chapterNumber, item)
+  }
+  return [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
+}
+
+export interface BlueprintModelBatchProfile {
+  readonly modelId: string | null
+  readonly modelRevision: string | null
+  readonly contextWindowTokens: number
+  readonly maxOutputTokens: number | undefined
+  readonly reasoningActive: boolean
+  readonly initialBatchSize: number
+}
+
+export interface BlueprintModelBatchProfileOptions {
+  readonly operation?: 'import-blueprints' | 'infer-finalized-blueprints'
+  readonly stage?: GenerationReasoningStage
+  readonly writingLanguage?: WritingLanguage
+  readonly creativeStrategy?: CreativeStrategy
+  readonly maxBatchSize?: number
+  readonly modelState?: {
+    readonly models: readonly ModelProfile[]
+    readonly defaultModelId: string | null
+    readonly stageModelIds: StageModelIds
+  }
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined
+}
+
+function isRoutableModelCandidate(candidate: unknown): candidate is ModelProfile {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false
+  return 'id' in candidate
+    && typeof candidate.id === 'string'
+    && 'purposes' in candidate
+    && Array.isArray(candidate.purposes)
+}
+
+function sanitizeModelRoutingState(
+  rawState: BlueprintModelBatchProfileOptions['modelState'] | ReturnType<typeof useLLMStore.getState> | undefined,
+): {
+  readonly models: readonly ModelProfile[]
+  readonly defaultModelId: string | null
+  readonly stageModelIds: StageModelIds
+} {
+  const models = Array.isArray(rawState?.models)
+    ? rawState.models.filter(isRoutableModelCandidate)
+    : []
+  const defaultModelId = typeof rawState?.defaultModelId === 'string'
+    ? rawState.defaultModelId
+    : null
+  const stageModelIds = parseStageModelIds(rawState?.stageModelIds)
+  return { models, defaultModelId, stageModelIds }
+}
+
+function isKnownDefaultReasoningModelName(modelName: unknown): boolean {
+  if (typeof modelName !== 'string') return false
+  const normalized = modelName.trim().toLowerCase()
+  if (!normalized) return false
+  const baseName = normalized.split('/').at(-1) ?? normalized
+  if (/(?:^|[-_.:])(?:instruct|non-?thinking|no-?think)(?:$|[-_.:])/u.test(baseName)) {
+    return false
+  }
+  if (/^o[134](?:$|[-_.:])/u.test(baseName)) return true
+  if (/(?:^|[-_.:])(?:deepseek[-_.]?r1|r1[-_.]?distill|qwq|reasoner|thinking)(?:$|[-_.:])/u.test(baseName)) {
+    return true
+  }
+  if (/(?:^|[-_.:])(?:coder|max|plus|turbo|vl)(?:$|[-_.:])/u.test(baseName)) {
+    return false
+  }
+  if (/^qwen3(?:\.\d+)?(?:$|[-_.:](?:\d+(?:\.\d+)?b|a\d+b)(?:$|[-_.:]))/u.test(baseName)) {
+    return true
+  }
+  return false
+}
+
+function resolveBlueprintModelMaxOutputTokens(model: ModelProfile): number | undefined {
+  const verifiedBudget = resolveModelProfileBudgetCapabilities(model)
+  const verifiedCaps = resolveModelProfileCapabilities(model)
+  const caps = [
+    positiveInteger(model.maxTokens),
+    positiveInteger(model.capabilities?.maxOutputTokens),
+    positiveInteger(verifiedBudget?.maxOutputTokens),
+    positiveInteger(verifiedCaps?.maxOutputTokens),
+  ].filter((value): value is number => value !== undefined)
+  if (caps.length === 0) return undefined
+  const unconstrained = Math.min(...caps)
+  const window = resolveContextWindow(model)
+  return Math.min(unconstrained, contextWindowOutputCap(window))
+}
+
+function resolveBlueprintReasoningActive(
+  model: ModelProfile,
+  creativeStrategy?: CreativeStrategy,
+  stage: GenerationReasoningStage = 'extraction',
+): boolean {
+  const policy = resolveReasoningPolicy({ model, creativeStrategy, stage })
+  if (policy.status !== 'unsupported') {
+    return policy.effective !== 'off'
+  }
+  const autoProbe = model.reasoningAutoProbe
+  if (autoProbe && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(autoProbe)) {
+    if (autoProbe.status === 'non-reasoning') return false
+    if (autoProbe.status === 'uncontrollable' || autoProbe.status === 'unobservable') return true
+  }
+  if (resolveModelProfileReasoningMapping(model) !== undefined || hasPresetReasoningMapping(model)) {
+    return true
+  }
+  if (resolveModelProfileCapabilities(model)?.reasoning === true) return true
+  if (model.capabilities?.reasoning === true) return true
+  if (model.capabilities?.reasoning === false && model.capabilitySources?.reasoning === 'manual') {
+    return false
+  }
+  return isKnownDefaultReasoningModelName(model.modelName)
+}
+
+export function resolveBlueprintModelBatchProfile(
+  preferredModelId?: string | null,
+  options?: BlueprintModelBatchProfileOptions,
+): BlueprintModelBatchProfile {
+  const state = sanitizeModelRoutingState(options?.modelState ?? useLLMStore.getState())
+  const operation = options?.operation ?? 'import-blueprints'
+  const stage = options?.stage ?? 'extraction'
+  const normalizedPreferredModelId = typeof preferredModelId === 'string' ? preferredModelId : null
+  const modelId = availableGenerationModelId(state.models, normalizedPreferredModelId)
+    ?? routeStageModel(stageOfOperation(operation), state).modelId
+  const model = modelId ? state.models.find(candidate => candidate.id === modelId) : undefined
+  const contextWindowTokens = model ? resolveContextWindow(model).tokens : DEFAULT_CONTEXT_WINDOW_TOKENS
+  const maxOutputTokens = model ? resolveBlueprintModelMaxOutputTokens(model) : undefined
+  const creativeStrategy = options?.creativeStrategy
+    ?? useProjectStore.getState().currentProject?.novelConfig?.creativeStrategy
+  const reasoningActive = model ? resolveBlueprintReasoningActive(model, creativeStrategy, stage) : false
+  const initialBatchSize = resolveInitialBlueprintBatchSize({
+    maxOutputTokens,
+    reasoningActive,
+    writingLanguage: options?.writingLanguage,
+    maxBatchSize: options?.maxBatchSize,
+  })
+  return {
+    modelId: model?.id ?? null,
+    modelRevision: model && typeof model.baseUrl === 'string'
+      ? computeModelExecutionRevision(model)
+      : null,
+    contextWindowTokens,
+    maxOutputTokens,
+    reasoningActive,
+    initialBatchSize,
+  }
+}
+
+export interface ImportBlueprintBatchBudgetInput extends BlueprintInferenceBudgetEstimatorInput {
+  priorPlannedChapterNumbers?: readonly number[]
+  contextWindowTokens?: number
+  maxBatchSize?: number
+  maxOutputTokens?: number | null
+  reasoningActive?: boolean
+}
+
 export function planImportBlueprintBatches<T extends { number: number; content: string }>(
   chapters: readonly T[],
   generationModelId: string | undefined,
+  budget?: ImportBlueprintBatchBudgetInput,
 ): {
   batches: T[][]
   oversizedChapters: T[]
 } {
+  const estimator = budget ? createBlueprintInferenceBudgetEstimator(budget) : undefined
+  const plannedNumbers = budget?.priorPlannedChapterNumbers?.length
+    ? [...budget.priorPlannedChapterNumbers, ...chapters.map(chapter => chapter.number)]
+    : chapters.map(chapter => chapter.number)
+  const modelProfile = resolveBlueprintModelBatchProfile(generationModelId, {
+    operation: 'import-blueprints',
+    writingLanguage: budget?.writingLanguage,
+  })
+  const contextWindowTokens = typeof budget?.contextWindowTokens === 'number'
+    && Number.isFinite(budget.contextWindowTokens)
+    && budget.contextWindowTokens > 0
+    ? budget.contextWindowTokens
+    : modelProfile.contextWindowTokens
+  const maxBatchSize = typeof budget?.maxBatchSize === 'number'
+    && Number.isSafeInteger(budget.maxBatchSize)
+    && budget.maxBatchSize >= 1
+    ? budget.maxBatchSize
+    : IMPORT_RUN_BLUEPRINT_BATCH_SIZE
+  const maxOutputTokens = budget && budget.maxOutputTokens !== undefined
+    ? budget.maxOutputTokens
+    : modelProfile.maxOutputTokens
+  const reasoningActive = budget?.reasoningActive !== undefined
+    ? budget.reasoningActive
+    : modelProfile.reasoningActive
   const plan = planBlueprintInferenceBatches(
     chapters.map(chapter => ({
       chapter,
@@ -37,8 +274,17 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
       contentBytes: utf8ByteLength(chapter.content),
     })),
     {
-      contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', generationModelId),
-      maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+      contextWindowTokens,
+      maxBatchSize,
+      maxOutputTokens,
+      reasoningActive,
+      writingLanguage: budget?.writingLanguage,
+      ...(estimator
+        ? {
+            extraPromptBytesForBatch: estimator.forPlannedChapters(plannedNumbers),
+            chapterByteMultiplier: estimator.chapterByteMultiplier,
+          }
+        : {}),
     },
   )
   return {
@@ -49,7 +295,9 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
 
 export interface BlueprintInferenceBudgetEstimatorInput {
   configSummary?: string
-  savedBlueprints?: readonly ChapterBlueprint[]
+  savedBlueprints?: readonly PriorBlueprintSummary[]
+  maxPriorBlueprints?: number
+  reserveMissingPriorSlots?: boolean
   planningSkillContent?: string
   templateContent?: string
   taskGuidance?: string
@@ -63,12 +311,12 @@ export interface BlueprintInferenceBudgetEstimator {
   forPlannedChapters(plannedChapterNumbers: readonly number[]): (firstChapterNumber: number) => number
 }
 
-function priorBlueprintSummary(item: ChapterBlueprint): string {
-  return item.keyEvents.trim() || item.purpose.trim() || (item.endState ?? '').trim()
+function priorBlueprintSummary(item: PriorBlueprintSummary): string {
+  return item.keyEvents.trim() || (item.purpose ?? '').trim() || (item.endState ?? '').trim()
 }
 
 function formatPriorBlueprintLine(
-  item: ChapterBlueprint,
+  item: PriorBlueprintSummary,
   writingLanguage: WritingLanguage,
 ): string {
   return promptLanguageText(
@@ -79,10 +327,10 @@ function formatPriorBlueprintLine(
 }
 
 function formatPriorBlueprints(
-  previous: readonly ChapterBlueprint[],
+  previous: readonly PriorBlueprintSummary[],
   writingLanguage: WritingLanguage,
 ): string {
-  return previous
+  return mergePriorBlueprints(previous, [])
     .slice(-MAX_PRIOR_BLUEPRINTS)
     .map(item => formatPriorBlueprintLine(item, writingLanguage))
     .join('\n')
@@ -176,7 +424,7 @@ function countNumbersBefore(
 }
 
 function countPriorBlueprints(
-  sortedBlueprints: readonly ChapterBlueprint[],
+  sortedBlueprints: readonly PriorBlueprintSummary[],
   firstChapterNumber: number,
 ): number {
   let low = 0
@@ -203,10 +451,11 @@ export function createBlueprintInferenceBudgetEstimator(
   input: BlueprintInferenceBudgetEstimatorInput,
 ): BlueprintInferenceBudgetEstimator {
   const writingLanguage = input.writingLanguage ?? 'zh-CN'
+  const defaultPriorLimit = normalizePriorBlueprintLimit(input.maxPriorBlueprints)
+  const reserveMissingPriorSlots = input.reserveMissingPriorSlots === true
+  const plannedLineBytes = ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES[writingLanguage]
   const invariant = computeInvariantPromptOverhead(input)
-  const sortedBlueprints = [...(input.savedBlueprints ?? [])].sort(
-    (left, right) => left.chapterNumber - right.chapterNumber,
-  )
+  const sortedBlueprints = mergePriorBlueprints(input.savedBlueprints, [])
   const lineByteCache = new Map<number, number>()
   const priorBytesByWindow = new Map<number, number>()
 
@@ -230,16 +479,50 @@ export function createBlueprintInferenceBudgetEstimator(
     return totalBytes
   }
 
+  const plannedBytesFor = (savedCount: number, plannedCount: number): number => (
+    plannedCount > 0
+      ? plannedCount * plannedLineBytes + (savedCount > 0 ? plannedCount : plannedCount - 1)
+      : 0
+  )
+
+  const conservativePriorBytes = (
+    firstChapterNumber: number,
+    limit: number,
+    priorCount: number,
+    survivingSaved: number,
+    plannedOnly: number,
+    savedBytes: number,
+  ): number => {
+    const windowStart = Math.max(1, firstChapterNumber - limit)
+    const totalWindowChapters = Math.max(0, firstChapterNumber - windowStart)
+    const missingSlots = Math.max(0, totalWindowChapters - (survivingSaved + plannedOnly))
+    const paddedCurrentBytes = savedBytes + plannedBytesFor(survivingSaved, plannedOnly + missingSlots)
+    let windowSavedCount = 0
+    for (let index = priorCount - 1; index >= 0 && windowSavedCount < totalWindowChapters; index -= 1) {
+      if (sortedBlueprints[index]!.chapterNumber < windowStart) break
+      windowSavedCount += 1
+    }
+    const windowSavedBytes = priorBytesForWindow(priorCount, windowSavedCount)
+    const windowTotalBytes = windowSavedBytes + plannedBytesFor(windowSavedCount, totalWindowChapters - windowSavedCount)
+    return Math.max(paddedCurrentBytes, windowTotalBytes)
+  }
+
   const extraPromptBytesForBatch = (
     firstChapterNumber: number,
     maxPriorBlueprints?: number,
   ): number => {
-    const limit = normalizePriorBlueprintLimit(maxPriorBlueprints)
+    const limit = maxPriorBlueprints === undefined
+      ? defaultPriorLimit
+      : normalizePriorBlueprintLimit(maxPriorBlueprints)
     if (invariant.novelConfigSummaryOccurrences <= 0 || !(limit > 0)) {
       return invariant.baseBytes
     }
     const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
-    const previousBytes = priorBytesForWindow(priorCount, limit)
+    const survivingSaved = Math.min(priorCount, limit)
+    const savedBytes = priorBytesForWindow(priorCount, survivingSaved)
+    const previousBytes = reserveMissingPriorSlots
+      ? conservativePriorBytes(firstChapterNumber, limit, priorCount, survivingSaved, 0, savedBytes)
+      : savedBytes
     return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
   }
 
@@ -248,19 +531,24 @@ export function createBlueprintInferenceBudgetEstimator(
   ): ((firstChapterNumber: number) => number) => {
     const sortedPlanned = [...new Set(plannedChapterNumbers)].sort((left, right) => left - right)
     return (firstChapterNumber: number) => {
+      if (invariant.novelConfigSummaryOccurrences <= 0 || !(defaultPriorLimit > 0)) {
+        return invariant.baseBytes
+      }
       const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
       const earlierPlannedCount = countNumbersBefore(sortedPlanned, firstChapterNumber)
       let savedIndex = priorCount - 1
       let plannedIndex = earlierPlannedCount - 1
       let slots = 0
       let survivingSaved = 0
-      while (slots < MAX_PRIOR_BLUEPRINTS && (savedIndex >= 0 || plannedIndex >= 0)) {
+      let plannedOnly = 0
+      while (slots < defaultPriorLimit && (savedIndex >= 0 || plannedIndex >= 0)) {
         const savedChapter = savedIndex >= 0 ? sortedBlueprints[savedIndex]!.chapterNumber : -Infinity
         const plannedChapter = plannedIndex >= 0 ? sortedPlanned[plannedIndex]! : -Infinity
         if (savedChapter > plannedChapter) {
           survivingSaved += 1
           savedIndex -= 1
         } else if (plannedChapter > savedChapter) {
+          plannedOnly += 1
           plannedIndex -= 1
         } else {
           survivingSaved += 1
@@ -269,7 +557,18 @@ export function createBlueprintInferenceBudgetEstimator(
         }
         slots += 1
       }
-      return extraPromptBytesForBatch(firstChapterNumber, survivingSaved)
+      const savedBytes = priorBytesForWindow(priorCount, survivingSaved)
+      const previousBytes = reserveMissingPriorSlots
+        ? conservativePriorBytes(
+            firstChapterNumber,
+            defaultPriorLimit,
+            priorCount,
+            survivingSaved,
+            plannedOnly,
+            savedBytes,
+          )
+        : savedBytes + plannedBytesFor(survivingSaved, plannedOnly)
+      return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
     }
   }
 
@@ -284,7 +583,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
   template: PromptTemplate
   writingLanguage: WritingLanguage
   items: readonly TChapter[]
-  previous: readonly ChapterBlueprint[]
+  previous: readonly PriorBlueprintSummary[]
   configSummary: string
   chapterHeading: (chapter: TChapter) => string
   chapterTitle: (chapter: TChapter) => string

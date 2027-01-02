@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles } from 'lucide-react'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
-import type { DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
+import { blueprintRenameRefreshRequiredError, type ChapterBlueprint, type DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
 import {
   pendingRippleProposalsCount,
   useBlueprintRippleDraftStore,
   type BlueprintRippleDraftProposal,
 } from '../../../stores/blueprint-ripple-draft-store'
-import { useLocaleStore } from '../../../stores/locale-store'
+import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { useEditorStore } from '../../../stores/editor-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useStageStore } from '../../../stores/navigation/stage-store'
+import { CHAPTER_CARD_TAB_ID, discardChapterCardProjectDraft, getChapterCardProjectDraft, parseChapterCardDraftLedger, persistChapterCardDraftLedger } from '../../editor/chapter-card-draft-ledger'
 import { useChapterBlueprints } from '../../editor/use-chapter-blueprints'
 import { Button } from '../../ui/Button'
 import { DangerConfirm } from '../../ui/DangerConfirm'
@@ -36,12 +38,24 @@ import GenerateBlueprintsDialog from './GenerateBlueprintsDialog'
 import InferFinalizedBlueprintsDialog from './InferFinalizedBlueprintsDialog'
 import { useFinalizedBlueprintInference } from './use-finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
+import { acknowledgeBlueprintRenameRefresh, armBlueprintRenameReconcilerRetry, clearFailedBlueprintRenameReconcilers, getPendingBlueprintRenameRefreshSnapshot, isBlueprintEditorLockedForRename, markBlueprintEditorRefreshFailed, registerMountedBlueprintEditor, subscribeBlueprintRenameRefresh } from '../../../shared/blueprint-rename-refresh'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import {
   projectSessionContextFromProject,
   sameProjectPathKey,
   sameProjectSessionContext,
 } from '../../../shared/project-session-context'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
+
+function activePendingRevision(session: ProjectSessionContext | null): number | null {
+  const snapshot = session ? getPendingBlueprintRenameRefreshSnapshot() : null
+  return snapshot && sameProjectSessionContext(snapshot.projectSession, session) ? snapshot.revision : null
+}
+
+function hasDirtyChapterCardLedgerDraft(rawLedger: string | undefined, projectKey: string): boolean {
+  const draft = getChapterCardProjectDraft(parseChapterCardDraftLedger(rawLedger), projectKey)
+  return Boolean(draft && draft.dirtyChapterNumbers.length > 0)
+}
 
 function trashedInGap(gap: ChapterGap, trash: ChapterTrash | null): GapTrash {
   if (!trash) return 'unknown'
@@ -55,7 +69,7 @@ function trashedInGap(gap: ChapterGap, trash: ChapterTrash | null): GapTrash {
 type Ask =
   | { kind: 'overwrite' | 'warning'; message?: string; resolve: (ok: boolean) => void }
   | { kind: 'delete'; chapterNumber: number }
-  | { kind: 'clear' | 'legacy' }
+  | { kind: 'clear' | 'legacy' | 'discard-rename-draft' }
 
 export default function StageBlueprint({ projectKey, initialChapterNumber, selectRequest }: {
   projectKey: string
@@ -64,7 +78,45 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
 }) {
   const text = useLocaleStore(s => s.text)
   const continuity = useBlueprintContinuityNotice(projectKey)
-  const plan = useChapterBlueprints({ projectKey, initialChapterNumber, selectRequest, onSaved: (session, saved) => void continuity.check(session, saved), onExternalRefresh: continuity.clear })
+  const { clear: clearContinuity } = continuity
+  const currentProject = useProjectStore(s => s.currentProject)
+  const pendingRenameRefresh = useSyncExternalStore(subscribeBlueprintRenameRefresh, getPendingBlueprintRenameRefreshSnapshot)
+  const editorId = useId()
+  const latestRef = useRef<{ session: ProjectSessionContext | null; blueprints: ChapterBlueprint[]; ready: boolean }>({ session: null, blueprints: [], ready: false })
+  const [reloadAttemptSeq, setReloadAttemptSeq] = useState(0)
+  const refreshAttemptRef = useRef<{ revision: number | null; baselineBlueprints: ChapterBlueprint[]; projectDataReadyAtStart: boolean; adoptedRemote: boolean } | null>(null)
+  const lastSettledRef = useRef<{ session: ProjectSessionContext; revision: number } | null>(null)
+  const startRefreshAttempt = useCallback(() => {
+    const { session, blueprints, ready } = latestRef.current
+    refreshAttemptRef.current = { revision: activePendingRevision(session), baselineBlueprints: blueprints, projectDataReadyAtStart: ready, adoptedRemote: false }
+    setReloadAttemptSeq(seq => seq + 1)
+  }, [])
+  const handleExternalRefresh = useCallback(() => { clearContinuity(); startRefreshAttempt() }, [clearContinuity, startRefreshAttempt])
+  const plan = useChapterBlueprints({ projectKey, initialChapterNumber, selectRequest, onSaved: (session, saved) => void continuity.check(session, saved), onExternalRefresh: handleExternalRefresh })
+  const resolveLiveSession = useCallback((fallback: ProjectSessionContext | null = latestRef.current.session) => {
+    const live = projectSessionContextFromProject(useProjectStore.getState().currentProject)
+    return live && sameProjectPathKey(live.projectPath, projectKey) ? live : fallback
+  }, [projectKey])
+  const reloadPlan = plan.reload
+  const reloadBlueprints = useCallback(() => { startRefreshAttempt(); return reloadPlan() }, [reloadPlan, startRefreshAttempt])
+  const manualReloadBlueprints = useCallback(() => {
+    const session = resolveLiveSession()
+    if (session) armBlueprintRenameReconcilerRetry(session)
+    return reloadBlueprints()
+  }, [resolveLiveSession, reloadBlueprints])
+  const recoverFromRenameReconciliationFailure = useCallback((discardDraft: boolean) => {
+    const session = resolveLiveSession()
+    if (!session) return
+    const store = useEditorStore.getState()
+    if (discardDraft) {
+      const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
+      persistChapterCardDraftLedger(store, discardChapterCardProjectDraft(ledger, projectKey))
+    } else if (hasDirtyChapterCardLedgerDraft(store.draftLedgers[CHAPTER_CARD_TAB_ID], projectKey)) {
+      return
+    }
+    clearFailedBlueprintRenameReconcilers(session)
+    void reloadBlueprints()
+  }, [projectKey, resolveLiveSession, reloadBlueprints])
   const effectiveStateCoverage = useMemo(() => {
     if (plan.unsavedChapterNumbers.size === 0) return continuity.stateCoverage
     const dropUnsaved = <T,>(source: ReadonlyMap<number, T>) =>
@@ -86,7 +138,6 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const { chapters } = useStageView()
   const rows = useMemo(() => new Map(chapters.map(row => [row.number, row])), [chapters])
   const writeRequest = useStageStore(s => s.writeRequest)
-  const currentProject = useProjectStore(s => s.currentProject)
   const rippleDraftSession = useBlueprintRippleDraftStore(s => s.session)
   const rippleDraft = useBlueprintRippleDraftStore(s => s.draft)
   const [generateOpen, setGenerateOpen] = useState(false)
@@ -107,6 +158,69 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     const session = projectSessionContextFromProject(currentProject)
     return session && sameProjectPathKey(session.projectPath, projectKey) ? session : null
   }, [currentProject, projectKey])
+  const sessionProjectId = currentProjectSession?.projectId ?? null
+  const sessionLeaseId = currentProjectSession?.leaseId ?? null
+  const sessionProjectPath = currentProjectSession?.projectPath ?? null
+
+  useEffect(() => {
+    if (!sessionProjectId || !sessionLeaseId || !sessionProjectPath) return
+    return registerMountedBlueprintEditor({ projectId: sessionProjectId, leaseId: sessionLeaseId, projectPath: sessionProjectPath }, editorId).unregister
+  }, [editorId, sessionProjectId, sessionLeaseId, sessionProjectPath])
+
+  useEffect(() => {
+    latestRef.current = { session: currentProjectSession, blueprints: plan.blueprints, ready: plan.projectDataReady }
+    if (plan.loading) {
+      if (!refreshAttemptRef.current) {
+        refreshAttemptRef.current = { revision: activePendingRevision(currentProjectSession), baselineBlueprints: plan.blueprints, projectDataReadyAtStart: plan.projectDataReady, adoptedRemote: false }
+      } else if (plan.projectDataReady && (!refreshAttemptRef.current.projectDataReadyAtStart || plan.blueprints !== refreshAttemptRef.current.baselineBlueprints)) {
+        refreshAttemptRef.current.adoptedRemote = true
+      }
+      return
+    }
+    const latestSnapshot = currentProjectSession ? getPendingBlueprintRenameRefreshSnapshot() : null
+    const latestForSession = latestSnapshot && currentProjectSession && sameProjectSessionContext(latestSnapshot.projectSession, currentProjectSession)
+      ? latestSnapshot
+      : null
+    if (!currentProjectSession || !latestForSession) {
+      refreshAttemptRef.current = null
+      lastSettledRef.current = null
+      return
+    }
+    const latestRevision = latestForSession.revision
+    const attempt = refreshAttemptRef.current
+    if (!attempt) {
+      const settled = lastSettledRef.current
+      if (
+        settled
+        && sameProjectSessionContext(settled.session, currentProjectSession)
+        && latestRevision > settled.revision
+        && !latestForSession.hasFailedReconciler
+        && isBlueprintEditorLockedForRename(currentProjectSession, editorId)
+      ) {
+        void reloadBlueprints()
+      }
+      return
+    }
+    refreshAttemptRef.current = null
+    if (attempt.revision === null) return
+    if (latestRevision > attempt.revision && isBlueprintEditorLockedForRename(currentProjectSession, editorId)) {
+      void reloadBlueprints()
+      return
+    }
+    lastSettledRef.current = { session: currentProjectSession, revision: attempt.revision }
+    const adoptedRemote = attempt.adoptedRemote || (plan.projectDataReady && (!attempt.projectDataReadyAtStart || plan.blueprints !== attempt.baselineBlueprints))
+    if (adoptedRemote) acknowledgeBlueprintRenameRefresh(currentProjectSession, editorId, attempt.revision)
+    else markBlueprintEditorRefreshFailed(currentProjectSession, editorId, attempt.revision)
+  }, [plan.loading, plan.blueprints, plan.projectDataReady, pendingRenameRefresh, currentProjectSession, editorId, reloadAttemptSeq, reloadBlueprints])
+
+  const staleForRename = useSyncExternalStore(subscribeBlueprintRenameRefresh, () => isBlueprintEditorLockedForRename(currentProjectSession, editorId))
+  const isStaleForRename = () => isBlueprintEditorLockedForRename(resolveLiveSession(currentProjectSession), editorId)
+  const unlessStale = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => { if (!isStaleForRename()) fn(...args) }
+  const chapterCardDraftLedgerRaw = useEditorStore(s => s.draftLedgers[CHAPTER_CARD_TAB_ID])
+  const hasUnsavedBlueprintDraft = useMemo(() => plan.dirty || hasDirtyChapterCardLedgerDraft(chapterCardDraftLedgerRaw, projectKey), [plan.dirty, chapterCardDraftLedgerRaw, projectKey])
+  const pendingForCurrentSession = Boolean(currentProjectSession && pendingRenameRefresh && sameProjectSessionContext(pendingRenameRefresh.projectSession, currentProjectSession))
+  const renameReconciliationExhausted = Boolean(pendingForCurrentSession && pendingRenameRefresh!.hasExhaustedReconciler)
+  const renameRefreshFailed = Boolean(pendingForCurrentSession && (pendingRenameRefresh!.failedEditorIds.has(editorId) || pendingRenameRefresh!.hasFailedReconciler))
 
   const savedRippleDraft = useMemo(() => {
     if (!currentProjectSession || !rippleDraft || !sameProjectSessionContext(rippleDraftSession, currentProjectSession)) {
@@ -132,6 +246,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   }, [ai.findings, continuity, plan.blueprints, plan.unsavedChapterNumbers])
 
   const openToolbarRipple = () => {
+    if (isStaleForRename()) return
     if (savedRippleDraft) {
       setDiscardingRippleDraft(null)
       setRippleRange({
@@ -149,7 +264,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   }
 
   const resumeSavedRipple = () => {
-    if (!savedRippleDraft) return
+    if (isStaleForRename() || !savedRippleDraft) return
     setDiscardingRippleDraft(null)
     setRippleRange({
       start: savedRippleDraft.startChapter,
@@ -166,6 +281,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   }
 
   const openFindingRipple = (finding: AiFinding) => {
+    if (isStaleForRename()) return
     const range = defaultRippleBatchRange(
       plan.blueprints.map(item => item.chapterNumber),
       finding.chapterNumber,
@@ -225,6 +341,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   }
 
   const generate = async (params: DirectoryWorkflowParams) => {
+    if (isStaleForRename()) return false
     setGenerateOpen(false)
     try {
       const started = params.mode === 'full' && count > 0 && !(await confirmWith('overwrite'))
@@ -256,8 +373,8 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const generateButton = (
     <Button
       variant={next ? 'secondary' : 'primary'}
-      disabled={!plan.projectDataReady || Boolean(plan.authorityError)}
-      onClick={() => setGenerateOpen(true)}
+      disabled={staleForRename || !plan.projectDataReady || Boolean(plan.authorityError)}
+      onClick={() => { if (!isStaleForRename()) setGenerateOpen(true) }}
     >
       <Sparkles size={15} aria-hidden />{text('AI 生成蓝图', 'Generate blueprints', 'AIでブループリントを生成')}
     </Button>
@@ -280,33 +397,35 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             align="end"
             groups={[
               { id: 'edit', items: [
-                { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: () => { plan.addChapter(); setReaderOpen(true) },
-                  disabled: !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
+                { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: unlessStale(() => { plan.addChapter(); setReaderOpen(true) }),
+                  disabled: staleForRename || !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
                 ...(count > 0 ? [{
                   id: 'ai-check',
                   label: ai.status.kind === 'running'
                     ? text('AI 检查中…', 'Checking…', 'チェック中…')
                     : text('AI 检查', 'AI check', 'AIチェック'),
-                  onSelect: () => void ai.run(),
-                  disabled: !plan.projectDataReady || plan.dirty || ai.status.kind === 'running',
+                  onSelect: unlessStale(() => void ai.run()),
+                  disabled: staleForRename || !plan.projectDataReady || plan.dirty || ai.status.kind === 'running',
                 }] : []),
                 ...(next ? [{
                   id: 'batch-write',
                   label: text('批量创作…', 'Batch write…', '一括執筆…'),
-                  onSelect: () => setBatchOpen(true),
+                  onSelect: unlessStale(() => setBatchOpen(true)),
+                  disabled: staleForRename,
                 }] : []),
                 { id: 'ripple-multi', label: text('按指令微调多章…', 'Ripple-patch chapters…', '指示で複数章を部分調整…'), onSelect: openToolbarRipple,
-                  disabled: count === 0 || !plan.projectDataReady || plan.saving },
-                { id: 'save-all', label: text('保存全部', 'Save all', 'すべて保存'), onSelect: () => void plan.saveAll(), disabled: !plan.dirty || plan.saving },
-                { id: 'reload', label: text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み'), onSelect: () => void plan.reload() },
+                  disabled: staleForRename || count === 0 || !plan.projectDataReady || plan.saving },
+                { id: 'save-all', label: text('保存全部', 'Save all', 'すべて保存'), onSelect: unlessStale(() => void plan.saveAll()), disabled: staleForRename || !plan.dirty || plan.saving },
+                { id: 'reload', label: text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み'), onSelect: () => void manualReloadBlueprints() },
                 {
                   id: 'infer-finalized',
                   label: inference.running
                     ? text('反推缺蓝图的定稿章中…', 'Inferring missing finalized blueprints…', '定稿章の不足ブループリントを推定中…')
                     : text('为缺蓝图的定稿章反推蓝图…', 'Infer blueprints for finalized chapters…', '定稿章の不足ブループリントを推定…'),
-                  onSelect: () => void inference.open(),
+                  onSelect: unlessStale(() => void inference.open()),
                   disabled:
-                    !plan.projectDataReady
+                    staleForRename
+                    || !plan.projectDataReady
                     || Boolean(plan.authorityError)
                     || inference.missingChapterNumbers.length === 0
                     || plan.dirty
@@ -315,8 +434,8 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
                 },
               ] },
               { id: 'danger', tone: 'danger', label: text('危险', 'Danger', '危険な操作'), items: [
-                { id: 'clear', label: text('清空全部蓝图…', 'Clear all blueprints…', 'ブループリントをすべて消去…'), onSelect: () => setAsk({ kind: 'clear' }),
-                  disabled: plan.saving || count === 0 || !plan.projectDataReady },
+                { id: 'clear', label: text('清空全部蓝图…', 'Clear all blueprints…', 'ブループリントをすべて消去…'), onSelect: unlessStale(() => setAsk({ kind: 'clear' })),
+                  disabled: staleForRename || plan.saving || count === 0 || !plan.projectDataReady },
               ] },
             ]}
           />
@@ -326,13 +445,13 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             </span>
           )}
           {count > 0 && (
-            <Button className="stage-bp-secondary" variant="secondary" disabled={!plan.projectDataReady || plan.dirty || ai.status.kind === 'running'} onClick={() => void ai.run()}>
+            <Button className="stage-bp-secondary" variant="secondary" disabled={staleForRename || !plan.projectDataReady || plan.dirty || ai.status.kind === 'running'} onClick={unlessStale(() => void ai.run())}>
               <ScanSearch size={15} aria-hidden />{ai.status.kind === 'running' ? text('检查中…', 'Checking…', 'チェック中…') : text('AI 检查', 'AI check', 'AIチェック')}
             </Button>
           )}
           {count > 0 && generateButton}
           {next && (
-            <Button className="stage-bp-secondary" variant="secondary" onClick={() => setBatchOpen(true)}>
+            <Button className="stage-bp-secondary" variant="secondary" disabled={staleForRename} onClick={unlessStale(() => setBatchOpen(true))}>
               <ListChecks size={15} aria-hidden />{text('批量创作…', 'Batch write…', '一括執筆…')}
             </Button>
           )}
@@ -342,6 +461,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               chapterNumber={next.chapterNumber}
               blueprint={blueprintWritePrefill(next)}
               label={text(`写第 ${next.chapterNumber} 章`, `Write chapter ${next.chapterNumber}`, `第${next.chapterNumber}章を執筆`)}
+              disabled={staleForRename}
             />
           )}
         </div>
@@ -376,7 +496,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             />
           ) : (
             <>
-              <Button variant="secondary" size="sm" onClick={resumeSavedRipple}>
+              <Button variant="secondary" size="sm" disabled={staleForRename} onClick={resumeSavedRipple}>
                 {text('继续查看提案', 'Resume proposal', '提案を再開')}
               </Button>
               <Button
@@ -402,7 +522,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         <Notice
           tone="info"
           title={text('有一份蓝图恢复稿', 'A blueprint recovery draft is available', 'ブループリントの復元稿があります')}
-          actions={<Button variant="secondary" size="sm" onClick={plan.openPlanningRecovery}>{text('编辑恢复稿', 'Edit recovery draft', '復元稿を編集')}</Button>}
+          actions={<Button variant="secondary" size="sm" disabled={staleForRename} onClick={unlessStale(plan.openPlanningRecovery)}>{text('编辑恢复稿', 'Edit recovery draft', '復元稿を編集')}</Button>}
         >
           {text('上次生成蓝图时中断，恢复出了一部分。保存恢复稿才会替换现有蓝图，也可以在恢复稿里接着生成缺的章节。',
             'The last blueprint generation stopped partway. Saving the recovery draft replaces the current blueprints; you can also generate the missing chapters from it.',
@@ -417,17 +537,71 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           blueprint={plan.blueprints.find(blueprint => blueprint.chapterNumber === gap.from) ?? null}
           unsaved={plan.unsavedChapterNumbers.has(gap.from)}
           trashed={trashedInGap(gap, trash)}
-          onWrite={plan.writeChapter}
-          onAddBlueprint={plan.addGapBlueprint}
+          disabled={staleForRename}
+          onWrite={unlessStale(plan.writeChapter)}
+          onAddBlueprint={unlessStale(plan.addGapBlueprint)}
           clearAction={gap === firstUnexplainedGap && (
-            <Button variant="text" size="sm" disabled={plan.recoveringLegacyImportedText} onClick={() => setAsk({ kind: 'legacy' })}>
+            <Button variant="text" size="sm" disabled={staleForRename || plan.recoveringLegacyImportedText} onClick={unlessStale(() => setAsk({ kind: 'legacy' }))}>
               {plan.recoveringLegacyImportedText ? text('清除中…', 'Clearing…', '消去中…') : text('清除误导入正文…', 'Clear imported text…', '誤って取り込んだ本文を消去…')}
             </Button>
           )}
         />
       ))}
 
-      {plan.projectDataReady && plan.authorityError && (
+      {renameReconciliationExhausted ? (
+        <Notice
+          tone="warn"
+          title={text(
+            '角色已改名，草稿同步未完成',
+            'A character was renamed, and draft sync could not finish',
+            '人物名の変更後、草稿の同期が完了していません',
+          )}
+          actions={(
+            <>
+              <Button variant="secondary" size="sm" disabled={plan.loading} onClick={() => void manualReloadBlueprints()}>
+                {text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み')}
+              </Button>
+              {hasUnsavedBlueprintDraft ? (
+                <Button variant="text" size="sm" disabled={plan.loading} onClick={() => setAsk({ kind: 'discard-rename-draft' })}>
+                  {text('放弃未保存草稿…', 'Discard unsaved draft…', '未保存の草稿を破棄…')}
+                </Button>
+              ) : (
+                <Button variant="text" size="sm" disabled={plan.loading} onClick={() => recoverFromRenameReconciliationFailure(false)}>
+                  {text('载入最新蓝图', 'Load latest blueprints', '最新のブループリントを読み込む')}
+                </Button>
+              )}
+            </>
+          )}
+        >
+          {hasUnsavedBlueprintDraft
+            ? text(
+                '草稿未同步新名，已暂停保存。请重新加载或放弃草稿。',
+                'Draft sync failed, so saving is paused. Reload or discard the draft.',
+                '草稿に新名を反映できず保存を停止中です。再読み込みか草稿破棄を選んでください。',
+              )
+            : text(
+                '改名同步未完成，已暂停保存。请重新加载或载入最新蓝图。',
+                'Rename sync did not finish, so saving is paused. Reload or load the latest blueprints.',
+                '名前変更の同期が未完了のため保存を停止中です。再読み込みか最新版を読み込んでください。',
+              )}
+        </Notice>
+      ) : renameRefreshFailed ? (
+        <Notice
+          tone="warn"
+          title={text('角色已改名，请先重新加载蓝图', 'A character was renamed. Reload blueprints first', '人物名が変更されました。先にブループリントを再読み込みしてください')}
+          actions={(
+            <Button variant="secondary" size="sm" disabled={plan.loading} onClick={() => void manualReloadBlueprints()}>
+              {text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み')}
+            </Button>
+          )}
+        >
+          {text(
+            '蓝图刷新未成功，已暂停编辑与保存以免旧名覆盖。请先重新加载。',
+            'Blueprint refresh failed, so editing and saving are paused to protect updated names. Reload first.',
+            '再読み込みに失敗したため編集と保存を一時停止しています。先に再読み込みしてください。',
+          )}
+        </Notice>
+      ) : plan.projectDataReady && plan.authorityError && (
         <Notice tone="warn" title={text('暂时无法确定下一章', 'The next chapter cannot be determined', '次の章をまだ特定できません')}>{plan.authorityError}</Notice>
       )}
 
@@ -450,8 +624,8 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
                 {generateButton}
                 <Button
                   variant="secondary"
-                  disabled={!plan.projectDataReady || Boolean(plan.authorityError) || plan.dirty || plan.saving || inference.running}
-                  onClick={() => void inference.open()}
+                  disabled={staleForRename || !plan.projectDataReady || Boolean(plan.authorityError) || plan.dirty || plan.saving || inference.running}
+                  onClick={unlessStale(() => void inference.open())}
                 >
                   {inference.running
                     ? text('反推缺蓝图的定稿章中…', 'Inferring missing finalized blueprints…', '定稿章の不足ブループリントを推定中…')
@@ -478,20 +652,22 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               previous={plan.blueprints.find(item => item.chapterNumber === selected.chapterNumber - 1)}
               row={rows.get(selected.chapterNumber)}
               saving={plan.saving}
+              locked={staleForRename}
               notices={(
                 <BlueprintContinuityNotices
                   chapterNumber={selected.chapterNumber}
                   notice={continuity}
                   ai={ai}
                   unsavedChapterNumbers={plan.unsavedChapterNumbers}
-                  onRipplePatch={openFindingRipple}
+                  onRipplePatch={staleForRename ? undefined : openFindingRipple}
                 />
               )}
-              onField={plan.updateField}
+              onField={unlessStale(plan.updateField)}
               onBack={() => setReaderOpen(false)}
-              onSave={() => void plan.saveOne()}
-              onDelete={() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber })}
+              onSave={unlessStale(() => void plan.saveOne())}
+              onDelete={unlessStale(() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber }))}
               onRipplePatch={() => {
+                if (isStaleForRename()) return
                 const sameSingleChapter = savedRippleDraft
                   && savedRippleDraft.startChapter === selected.chapterNumber
                   && savedRippleDraft.endChapter === selected.chapterNumber
@@ -501,34 +677,36 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
                   ...(sameSingleChapter ? { restoreSavedDraft: true } : {}),
                 })
               }}
-              onPatchField={(field, instruction, modelId, signal) => runBlueprintSingleFieldPatch({
-                projectKey,
-                chapterNumber: selected.chapterNumber,
-                field,
-                instruction,
-                allBlueprints: plan.blueprints,
-                finalizedChapters,
-                modelId,
-                signal,
-              })}
+              onPatchField={(field, instruction, modelId, signal) => isStaleForRename()
+                ? Promise.reject(blueprintRenameRefreshRequiredError(currentInterfaceLocale()))
+                : runBlueprintSingleFieldPatch({
+                    projectKey,
+                    chapterNumber: selected.chapterNumber,
+                    field,
+                    instruction,
+                    allBlueprints: plan.blueprints,
+                    finalizedChapters,
+                    modelId,
+                    signal,
+                  })}
             />
           )}
         </div>
       )}
 
       <GenerateBlueprintsDialog
-        isOpen={generateOpen}
+        isOpen={generateOpen && !staleForRename}
         onClose={() => setGenerateOpen(false)}
         existingCount={count}
         onConfirm={generate}
       />
       <InferFinalizedBlueprintsDialog inference={inference} />
       <BatchWriteDialog
-        isOpen={batchOpen}
+        isOpen={batchOpen && !staleForRename}
         startChapterNumber={next?.chapterNumber ?? null}
         onClose={() => setBatchOpen(false)}
       />
-      {rippleRange && (
+      {rippleRange && !staleForRename && (
         <BlueprintRippleDialog
           open
           onClose={() => setRippleRange(null)}
@@ -577,7 +755,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         recoverability={text('清空后无法恢复。想留底请先在设置的「项目备份」里导出存档。', 'This cannot be undone. Export an archive from Project backup in Settings first if you may need them.', '消去後は復元できません。控えが必要な場合は、先に設定の「プロジェクトのバックアップ」から書き出してください。')}
         confirmLabel={text('清空全部', 'Clear all', 'すべて消去')}
         cancelLabel={text('取消', 'Cancel', 'キャンセル')}
-        onConfirm={() => void plan.clearAll()}
+        onConfirm={() => { if (!isStaleForRename()) void plan.clearAll() }}
       />
       <DangerConfirm
         open={deleting !== null}
@@ -587,7 +765,21 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         recoverability={text('删除后无法恢复。', 'This cannot be undone.', '削除後は復元できません。')}
         confirmLabel={text('删除此章', 'Delete chapter', 'この章を削除')}
         cancelLabel={text('取消', 'Cancel', 'キャンセル')}
-        onConfirm={() => { if (deleting !== null) void plan.deleteChapter(deleting) }}
+        onConfirm={() => { if (deleting !== null && !isStaleForRename()) void plan.deleteChapter(deleting) }}
+      />
+      <DangerConfirm
+        open={ask?.kind === 'discard-rename-draft'}
+        onOpenChange={open => { if (!open) setAsk(null) }}
+        title={text('放弃未保存的蓝图草稿？', 'Discard unsaved blueprint draft?', '未保存のブループリント草稿を破棄しますか？')}
+        consequence={text(
+          '将放弃当前未保存的蓝图改动，并重新载入已保存的最新蓝图（包含改名后的新角色名）。正文和角色档案不受影响。',
+          'This discards your unsaved blueprint edits and reloads the latest saved blueprints with the updated character names. Manuscript text and character profiles are not affected.',
+          '未保存のブループリント変更を破棄し、新しい人物名が反映された保存済みブループリントを再読み込みします。本文と人物プロフィールはそのまま残ります。',
+        )}
+        recoverability={text('被放弃的未保存蓝图改动无法恢复。', 'Discarded unsaved blueprint edits cannot be recovered.', '破棄した未保存のブループリント変更は復元できません。')}
+        confirmLabel={text('放弃未保存草稿', 'Discard unsaved draft', '未保存の草稿を破棄')}
+        cancelLabel={text('取消', 'Cancel', 'キャンセル')}
+        onConfirm={() => { recoverFromRenameReconciliationFailure(true) }}
       />
       <DangerConfirm
         open={ask?.kind === 'legacy'}

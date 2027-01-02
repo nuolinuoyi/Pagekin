@@ -195,6 +195,12 @@ export function writeKnowledgeCopy(projectStorageRoot: string, docId: string, co
   }
 }
 
+export function removeKnowledgeCopy(projectStorageRoot: string, docId: string): void {
+  const file = knowledgeCopyPath(projectStorageRoot, docId)
+  copyVerdicts.delete(file)
+  fs.rmSync(file, { force: true })
+}
+
 export function knowledgeCopyIndexed(copy: KnowledgeCopy): boolean {
   return !copy.indexDirty && contentHash(copy.content) === copy.indexedHash
 }
@@ -1042,6 +1048,8 @@ export async function addChunks(
     corpusKind?: KnowledgeCorpusKind
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
+    assertActive?: () => void
+    onPublished?: () => void
   },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
   return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, metadata))
@@ -1067,6 +1075,8 @@ async function addChunksInternal(
     corpusKind?: KnowledgeCorpusKind
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
+    assertActive?: () => void
+    onPublished?: () => void
   },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
   if (!validateChunks(chunks)) {
@@ -1079,6 +1089,7 @@ async function addChunksInternal(
 
   try {
     assertNotFenced(projectPath)
+    metadata?.assertActive?.()
     const { root, state } = loadProjectState(projectPath)
     const identity = embedding && normalizedIdentity(embedding.embeddingSpace)
     const now = new Date().toISOString()
@@ -1144,7 +1155,9 @@ async function addChunksInternal(
       registryDirty = finaliseEmbeddingWrite(state, registry, embeddingWrite)
     }
 
+    metadata?.assertActive?.()
     persistStateAndRegistry(projectPath, root, state, registry, registryDirty)
+    metadata?.onPublished?.()
 
     let removed: string[] | undefined
     if (metadata?.supersedes) {
@@ -1225,16 +1238,18 @@ function retireUnwritableSpace(projectPath: string, unwritable: readonly string[
 export async function restoreFinalChapterChunks(
   projectPath: string, docId: string, fileName: string, chunks: string[],
   chapter: { chapterNumber: number; chapterTitle: string }, commitCopy: () => void,
+  assertActive?: () => void,
 ): Promise<void> {
   return withKnowledgeSourceGate(getProjectDataRoot(projectPath), async () => {
     assertNotFenced(projectPath)
+    assertActive?.()
     const root = getProjectDataRoot(projectPath)
     ensureLancedbDirectory(root)
     const beforeState = readRawFile(stateFileForStorageRoot(root))
     const beforeRegistry = readRawFile(registryPath(projectPath))
     try {
       const result = await addChunksInternal(projectPath, docId, fileName, chunks, undefined, KNOWLEDGE_COPY_MARKER + docId,
-        { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' })
+        { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter', assertActive })
       if (!result.success) throw new Error(result.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED')
       commitCopy()
     } catch (error) {
@@ -1245,7 +1260,19 @@ export async function restoreFinalChapterChunks(
   })
 }
 
-export async function replaceDocumentChunks(projectPath: string, docId: string, chunks: string[], copy: KnowledgeCopy): Promise<{ success: boolean; chunkCount: number; error?: string }> {
+export interface ReplaceDocumentChunksOptions {
+  assertActive?: () => void
+  beforeWriteCopy?: () => void
+  writeCopy?: boolean
+}
+
+export async function replaceDocumentChunks(
+  projectPath: string,
+  docId: string,
+  chunks: string[],
+  copy: KnowledgeCopy,
+  options?: ReplaceDocumentChunksOptions,
+): Promise<{ success: boolean; chunkCount: number; error?: string }> {
   const projectStorageRoot = getProjectDataRoot(projectPath)
   return withKnowledgeSourceGate(projectStorageRoot, async () => {
     let beforeRetiring: EmbeddingSpaceRegistry | undefined
@@ -1253,6 +1280,7 @@ export async function replaceDocumentChunks(projectPath: string, docId: string, 
     const beforeState = readRawFile(stateFileForStorageRoot(root))
     const beforeRegistry = readRawFile(registryPath(projectPath))
     try {
+      options?.assertActive?.()
       assertNotFenced(projectPath)
       const { state } = loadProjectState(projectPath)
       const vectorTables = tableNamesOf(state).filter(name => name.startsWith(EMBEDDING_TABLE_PREFIX))
@@ -1276,6 +1304,8 @@ export async function replaceDocumentChunks(projectPath: string, docId: string, 
       const previous = (state.tables[TABLE_NAME]?.rows ?? []).filter(row => row.docId === docId)
       if (!previous.length || !validateChunks(chunks)) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
       const records = chunks.map((text, chunkIndex) => ({ ...previous[0], id: randomUUID(), text, chunkIndex, totalChunks: chunks.length }))
+      options?.assertActive?.()
+      options?.beforeWriteCopy?.()
       beforeRetiring = retireUnwritableSpace(projectPath, vectorTables.filter(name => !known.has(name)))
       for (const [tableName, vectors] of known) {
         const table = state.tables[tableName]
@@ -1298,8 +1328,13 @@ export async function replaceDocumentChunks(projectPath: string, docId: string, 
         }
         if (changed) touchTable(docs)
       }
+      options?.assertActive?.()
       persistStateAndRegistry(projectPath, root, state, undefined, false)
-      writeKnowledgeCopy(projectStorageRoot, docId, { ...copy, indexedHash: contentHash(copy.content), indexDirty: false })
+      options?.assertActive?.()
+      options?.beforeWriteCopy?.()
+      if (options?.writeCopy !== false) {
+        writeKnowledgeCopy(projectStorageRoot, docId, { ...copy, indexedHash: contentHash(copy.content), indexDirty: false })
+      }
       queueKnowledgeTidy(projectPath, projectStorageRoot, () => getConnection(projectPath), writtenTables)
       return { success: true, chunkCount: chunks.length }
     } catch (error) {
@@ -1568,6 +1603,7 @@ export interface DocumentIntegrity {
   corpusKind: KnowledgeCorpusKind
   chunkCount: number
   chunkSetHash: string
+  canonicalComplete: boolean
   complete: boolean
   embeddingGenerations: Array<{
     generation: number | null
@@ -1575,6 +1611,7 @@ export interface DocumentIntegrity {
     status: EmbeddingSpaceStatus | 'unregistered'
     chunkCount: number
     complete: boolean
+    unavailable: boolean
   }>
 }
 
@@ -1582,21 +1619,38 @@ export function hashCanonicalChunkSet(chunks: readonly string[]): string {
   return createHash('sha256').update(JSON.stringify(chunks), 'utf8').digest('hex')
 }
 
-export async function getDocumentIntegrity(
+export async function getDocumentsIntegrity(
   projectPath: string,
-  docId: string,
-): Promise<DocumentIntegrity | null> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => getDocumentIntegrityInternal(projectPath, docId))
+  docIds: readonly string[],
+): Promise<Map<string, DocumentIntegrity | null>> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => {
+    const uniqueIds = [...new Set(docIds)]
+    const result = new Map<string, DocumentIntegrity | null>()
+    if (uniqueIds.length === 0) return result
+    assertNotFenced(projectPath)
+    const { state } = loadProjectState(projectPath)
+    const tableNames = tableNamesOf(state)
+    const stored = storedRegistry(projectPath, state, tableNames)
+    const registry = stored ?? inferLegacyRegistry(state, tableNames)
+    const registeredByTable = new Map(registry.spaces.map(space => [space.tableName, space] as const))
+    const physicalEmbeddingTables = new Set(tableNames.filter(tableName => tableName.startsWith(EMBEDDING_TABLE_PREFIX)))
+    for (const space of registry.spaces) physicalEmbeddingTables.add(space.tableName)
+    const sortedEmbeddingTables = [...physicalEmbeddingTables].sort()
+    for (const docId of uniqueIds) {
+      result.set(docId, documentIntegrityOf(state, docId, tableNames, registeredByTable, sortedEmbeddingTables, registry.activeGeneration))
+    }
+    return result
+  })
 }
 
-async function getDocumentIntegrityInternal(
-  projectPath: string,
+function documentIntegrityOf(
+  state: MobileVectorState,
   docId: string,
-): Promise<DocumentIntegrity | null> {
-  assertNotFenced(projectPath)
-  const { state } = loadProjectState(projectPath)
-  const stored = storedRegistry(projectPath, state, tableNamesOf(state))
-  const tableNames = tableNamesOf(state)
+  tableNames: readonly string[],
+  registeredByTable: Map<string, EmbeddingSpace>,
+  sortedEmbeddingTables: readonly string[],
+  activeGeneration: number | null,
+): DocumentIntegrity | null {
   const chunkRows = (state.tables[TABLE_NAME]?.rows ?? [])
     .filter(row => row.docId === docId)
     .map(row => ({
@@ -1627,17 +1681,18 @@ async function getDocumentIntegrityInternal(
       && typeof row.text === 'string'
     ))
 
-  const registry = stored ?? inferLegacyRegistry(state, tableNames)
-  const registeredByTable = new Map(registry.spaces.map(space => [space.tableName, space] as const))
-  const physicalEmbeddingTables = new Set(tableNames.filter(tableName => tableName.startsWith(EMBEDDING_TABLE_PREFIX)))
-  for (const space of registry.spaces) physicalEmbeddingTables.add(space.tableName)
   const canonicalByIndex = new Map(ordered.map(row => [row.chunkIndex, row] as const))
   const embeddingGenerations: DocumentIntegrity['embeddingGenerations'] = []
-  for (const tableName of [...physicalEmbeddingTables].sort()) {
-    const rows = tableNames.includes(tableName)
+  for (const tableName of sortedEmbeddingTables) {
+    const tableAvailable = tableNames.includes(tableName)
+    const rows = tableAvailable
       ? (state.tables[tableName]?.rows ?? []).filter(row => row.docId === docId)
       : []
     const registered = registeredByTable.get(tableName)
+    const tableUnavailable = !tableAvailable
+    const activeTableFailed = registered !== undefined
+      && (registered.status === 'active' || registered.generation === activeGeneration)
+      && tableUnavailable
     const matchesCanonical = canonicalComplete
       && !!registered
       && new Set(rows.map(row => row.chunkIndex)).size === rows.length
@@ -1655,7 +1710,8 @@ async function getDocumentIntegrityInternal(
       tableName,
       status: registered?.status ?? 'unregistered',
       chunkCount: rows.length,
-      complete: rows.length === 0 || matchesCanonical,
+      complete: !activeTableFailed && (rows.length === 0 || matchesCanonical),
+      unavailable: tableUnavailable,
     })
   }
   if (
@@ -1668,11 +1724,61 @@ async function getDocumentIntegrityInternal(
     corpusKind,
     chunkCount: ordered.length,
     chunkSetHash: hashCanonicalChunkSet(ordered.map(row => row.text)),
+    canonicalComplete,
     complete: canonicalComplete && embeddingGenerations.every(generation => (
       generation.status === 'building' || generation.complete
     )),
     embeddingGenerations,
   }
+}
+
+export async function getDocumentIntegrity(
+  projectPath: string,
+  docId: string,
+): Promise<DocumentIntegrity | null> {
+  const map = await getDocumentsIntegrity(projectPath, [docId])
+  return map.get(docId) ?? null
+}
+
+export async function areCanonicalDocumentsIntact(
+  projectPath: string,
+  docIds: readonly string[],
+): Promise<Map<string, boolean>> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => {
+    const uniqueIds = [...new Set(docIds)]
+    const result = new Map<string, boolean>()
+    if (uniqueIds.length === 0) return result
+    assertNotFenced(projectPath)
+    const { state } = loadProjectState(projectPath)
+    const tableNames = tableNamesOf(state)
+    if (!tableNames.includes(TABLE_NAME) || !tableNames.includes(DOCS_TABLE_NAME)) {
+      for (const docId of uniqueIds) result.set(docId, false)
+      return result
+    }
+    const chunkRowsAll = state.tables[TABLE_NAME]?.rows ?? []
+    const documentRowsAll = state.tables[DOCS_TABLE_NAME]?.rows ?? []
+    for (const docId of uniqueIds) {
+      const documentRows = documentRowsAll.filter(row => row.id === docId)
+      const rawChunks = chunkRowsAll.filter(row => row.docId === docId)
+      const document = documentRows[0]
+      const corpusKind = document?.corpusKind ?? rawChunks[0]?.corpusKind ?? 'unknown'
+      const ordered = [...rawChunks].sort((left, right) => Number(left.chunkIndex) - Number(right.chunkIndex))
+      const intact = documentRows.length === 1
+        && ordered.length > 0
+        && document?.chunkCount === ordered.length
+        && new Set(ordered.map(row => row.id)).size === ordered.length
+        && ordered.every((row, index) => (
+          typeof row.id === 'string'
+          && row.id.length > 0
+          && row.chunkIndex === index
+          && row.totalChunks === ordered.length
+          && (row.corpusKind ?? 'unknown') === corpusKind
+          && typeof row.text === 'string'
+        ))
+      result.set(docId, intact)
+    }
+    return result
+  })
 }
 
 export async function getStats(projectPath: string): Promise<KBStats> {

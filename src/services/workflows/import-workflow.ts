@@ -1,10 +1,13 @@
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import {
   assertImportRunEffectReceiptMetadata,
-  IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+  importBlueprintModelCapKey,
   importStagesFor,
+  isReferenceIsolatedBlueprintReceipt,
   isReferenceIsolatedEffectReceipt,
+  isReferenceIsolatedGlobalFactsReceipt,
   type ImportRunChapterSnapshot,
+  type ImportRunEffectReceipt,
   type ImportRunModuleOptions,
   type ImportRunSnapshot,
   type ImportRunStage,
@@ -12,8 +15,14 @@ import {
   type ReferenceIsolatedBlueprintReceipt,
 } from '../../shared/import-run'
 import type { ImportGlobalFactsReceipt, ReferenceIsolatedGlobalFactsReceipt } from '../../shared/import-global-facts'
-import type { BlueprintRangeCommitReceipt } from '../../../electron/repositories/blueprint-repository'
+import type { BlueprintData, BlueprintRangeCommitReceipt } from '../../../electron/repositories/blueprint-repository'
+import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
 import type { FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
+import {
+  IMPORT_PRIOR_BLUEPRINT_WINDOW,
+  toPriorImportBlueprintSummary,
+  type PriorImportBlueprintSummary,
+} from '../../shared/import-generation'
 import { sameProjectSessionContext, projectSessionContextFromProject } from '../../shared/project-session-context'
 import { ipc } from '../ipc-client'
 import { useProjectStore } from '../../stores/project-store'
@@ -32,7 +41,7 @@ import { retryDirectoryCharacterSync } from './directory-character-sync-recovery
 import type { WritingLanguage } from '../../shared/writing-language'
 import { countDraftUnits } from '../../shared/draft-units'
 import { note, type AuthorNote, type Failure } from '../../shared/failure'
-import { authorError, catalogNote, resultFailure, titledFallback } from '../../i18n/app-errors'
+import { authorError, catalogNote, errorCodeOf, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 import type { WritingSkillStage } from '../../shared/writing-skills'
@@ -41,7 +50,22 @@ import {
   type StyleSampleSelectionStats,
 } from '../../shared/style-sample-selection'
 import { blueprintChapterOversizedNote } from '../../shared/finalized-blueprint-inference'
-import { planImportBlueprintBatches } from './blueprint-inference-task'
+import { routeModelId } from '../model-routing'
+import { getBuiltinPromptTemplate, resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
+import { planImportBlueprintBatches, resolveBlueprintModelBatchProfile } from './blueprint-inference-task'
+import {
+  assertNoActiveCharacterRepair,
+  CIRCUIT_BREAKER_FALLBACK_CODE,
+  recordCharacterFailedRepair,
+  whitelistedCharacterValidationCode,
+} from './character-repair-diagnostics'
+import type {
+  FinalizedCharacterValidationErrorCode,
+  FinalizedSourceIdentity,
+} from '../../shared/finalized-continuity'
+import { globalEventBus } from '../../shared/event-bus'
+
+const AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD = 3
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -128,12 +152,98 @@ function currentNovelConfigSummary(writingLanguage: WritingLanguage): string {
   )
 }
 
+function buildIsolatedReferenceCore(
+  writingLanguage: WritingLanguage,
+  globalReceipt: unknown,
+): ProjectCoreData {
+  const neutral: ProjectCoreData = {
+    projectName: '',
+    genre: '',
+    subGenre: '',
+    targetAudience: '',
+    totalChapters: 0,
+    wordsPerChapter: 0,
+    writingLanguage,
+    creativeStrategy: 'auto',
+    narrativeThreadDormantChapterThreshold: 5,
+    plotStructure: 'freeform',
+    narrativePov: 'third_limited',
+    writingStyle: '',
+    referenceWorks: '',
+    globalGuidance: '',
+    goldenFinger: '',
+    coreOutline: '',
+    worldSetting: '',
+    protagonistProfile: '',
+    premise: '',
+    worldbuilding: '',
+    charactersArch: '',
+    synopsis: '',
+    characterStates: '',
+  }
+  if (!isReferenceIsolatedGlobalFactsReceipt(globalReceipt)) return neutral
+  return {
+    ...neutral,
+    genre: globalReceipt.core.genre,
+    subGenre: globalReceipt.core.subGenre,
+    targetAudience: globalReceipt.core.targetAudience,
+    totalChapters: globalReceipt.core.totalChapters,
+    wordsPerChapter: globalReceipt.core.wordsPerChapter,
+    plotStructure: globalReceipt.core.plotStructure,
+    narrativePov: globalReceipt.core.narrativePov,
+    goldenFinger: globalReceipt.core.goldenFinger,
+    globalGuidance: globalReceipt.core.globalGuidance,
+    coreOutline: globalReceipt.core.coreOutline,
+    worldSetting: globalReceipt.core.worldSetting,
+    protagonistProfile: globalReceipt.core.protagonistProfile,
+    premise: globalReceipt.core.premise,
+    worldbuilding: globalReceipt.core.worldbuilding,
+    synopsis: globalReceipt.core.synopsis,
+  }
+}
+
+async function resolveImportBlueprintTemplateSafely(
+  projectSession: ProjectSessionContext,
+  writingLanguage: WritingLanguage,
+): Promise<PromptTemplate | undefined> {
+  try {
+    return await resolvePromptTemplate('infer_single_chapter_blueprint', projectSession, writingLanguage)
+  } catch {
+    return getBuiltinPromptTemplate('infer_single_chapter_blueprint', writingLanguage)
+  }
+}
+
+function recordPriorBlueprintItems(
+  target: Map<number, PriorImportBlueprintSummary>,
+  items: readonly Partial<BlueprintData>[],
+  options?: { skipRetained?: boolean; preserveExisting?: boolean },
+): void {
+  const skipRetained = options?.skipRetained === true
+  const preserveExisting = options?.preserveExisting === true
+  for (const item of items) {
+    if (skipRetained && item.retainedByFillEmpty !== undefined) continue
+    const summary = toPriorImportBlueprintSummary(item)
+    if (!summary) continue
+    if (preserveExisting && target.has(summary.chapterNumber)) continue
+    target.set(summary.chapterNumber, summary)
+  }
+}
+
 function productionDependencies(
   context: WorkflowContext,
   callbacks: StepCallbacks,
 ): ImportRunOrchestratorDependencies {
   const session = context.projectSession
   const projectPath = context.projectPath
+  let planningConfigSummary: string | undefined
+  let planningWritingLanguage: WritingLanguage = context.writingLanguage
+  let planningTemplate: PromptTemplate | undefined
+  let planningRunPurpose: ImportRunSnapshot['purpose'] = 'reference'
+  let planningReferenceIsolated = false
+  let hasUnreadableAncestorPriorReceipts = false
+  const bookChapterNumbers = new Set<number>()
+  const bookPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
+  const receiptPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
   const required = <T extends { success: boolean; failure?: Failure }>(result: T, fallback: AuthorNote): T => {
     if (!result.success) throw authorError(context.interfaceLocale, titledFallback(fallback, resultFailure(result)))
     return result
@@ -143,6 +253,195 @@ function productionDependencies(
   )
   const rememberRepeatedTitles = async (runId: string) => {
     context.data.importTitlesRepeat ??= await importedTitlesRepeat(after => listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE))
+  }
+  const hasTightPriorWindow = (targetChapter: number | undefined): boolean => {
+    if (targetChapter === undefined) return false
+    if (targetChapter <= 1) return true
+    const windowStart = Math.max(1, targetChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
+    for (let chapterNumber = windowStart; chapterNumber < targetChapter; chapterNumber += 1) {
+      if (!receiptPriorBlueprints.has(chapterNumber)) return false
+    }
+    return true
+  }
+  const recordCommittedAncestorBlueprintReceipt = (receipt: ImportRunEffectReceipt): void => {
+    if (receipt.state !== 'committed' || receipt.stage !== 'blueprints') return
+    if (isReferenceIsolatedBlueprintReceipt(receipt.effectReceipt)) {
+      recordPriorBlueprintItems(receiptPriorBlueprints, receipt.effectReceipt.blueprints, {
+        skipRetained: true,
+        preserveExisting: true,
+      })
+      return
+    }
+    if (receipt.kind === 'chapter-blueprint-range') {
+      const committed = receipt.effectReceipt as BlueprintRangeCommitReceipt | undefined
+      if (Array.isArray(committed?.characterSyncInput)) {
+        recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, {
+          skipRetained: true,
+          preserveExisting: true,
+        })
+      }
+    }
+  }
+  const loadBlueprintPlanningBudget = async (
+    run: ImportRunSnapshot,
+    firstPendingChapter?: number,
+  ) => {
+    planningRunPurpose = run.purpose
+    planningReferenceIsolated = run.referenceIsolated === true
+    hasUnreadableAncestorPriorReceipts = false
+    let globalReceiptEffect: unknown
+    if (planningReferenceIsolated && run.completedBatches.global?.includes('done')) {
+      const receipt = await ipc.invokeWithProjectSession(
+        session,
+        'db:import-run-effect-receipt-get',
+        run.id,
+        'global',
+        'done',
+        projectPath,
+      )
+      if (receipt?.state === 'committed' && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)) {
+        globalReceiptEffect = receipt.effectReceipt
+      }
+    }
+    const loadAncestorBlueprints = planningReferenceIsolated || planningRunPurpose === 'reference'
+    const hasLaterBookGap = !planningReferenceIsolated
+      && firstPendingChapter !== undefined
+      && [...bookChapterNumbers].some(chapterNumber => chapterNumber > firstPendingChapter)
+    const earlyStopTargetChapter = hasLaterBookGap ? undefined : firstPendingChapter
+    let needGlobal = planningReferenceIsolated && !globalReceiptEffect
+    let needPriorBlueprints = loadAncestorBlueprints && !hasTightPriorWindow(earlyStopTargetChapter)
+    if (run.baseRunId && (needGlobal || needPriorBlueprints)) {
+      const visited = new Set<string>([run.id])
+      let nextRunId: string | undefined = run.baseRunId
+      while (
+        nextRunId
+        && !visited.has(nextRunId)
+        && (needGlobal || needPriorBlueprints)
+      ) {
+        visited.add(nextRunId)
+        const ancestor: ImportRunSnapshot | null = await ipc.invokeWithProjectSession(session, 'db:import-run-get', nextRunId, projectPath)
+        if (!ancestor) break
+        if (needPriorBlueprints) {
+          let receipts: ImportRunEffectReceipt[] | undefined
+          try {
+            receipts = await ipc.invokeWithProjectSession(
+              session,
+              'db:import-run-list-effect-receipts',
+              ancestor.id,
+              projectPath,
+            )
+          } catch (error) {
+            if (ancestor.referenceIsolated !== true && errorCodeOf(error) === 'IMPORT_RUN_RECEIPT_CORRUPT') {
+              hasUnreadableAncestorPriorReceipts = true
+            } else {
+              throw error
+            }
+          }
+          if (receipts) {
+            for (const receipt of receipts) {
+              if (
+                needGlobal
+                && ancestor.referenceIsolated === true
+                && receipt.state === 'committed'
+                && receipt.stage === 'global'
+                && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)
+              ) {
+                globalReceiptEffect = receipt.effectReceipt
+                needGlobal = false
+              }
+              recordCommittedAncestorBlueprintReceipt(receipt)
+            }
+            if (hasTightPriorWindow(earlyStopTargetChapter)) {
+              needPriorBlueprints = false
+            }
+          }
+        } else if (
+          needGlobal
+          && ancestor.referenceIsolated === true
+          && ancestor.completedBatches.global?.includes('done')
+        ) {
+          const receipt = await ipc.invokeWithProjectSession(
+            session,
+            'db:import-run-effect-receipt-get',
+            ancestor.id,
+            'global',
+            'done',
+            projectPath,
+          )
+          if (receipt?.state === 'committed' && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)) {
+            globalReceiptEffect = receipt.effectReceipt
+            needGlobal = false
+          }
+        }
+        nextRunId = ancestor.baseRunId
+      }
+    }
+    if (planningReferenceIsolated) {
+      planningWritingLanguage = context.writingLanguage
+      planningConfigSummary = JSON.stringify(buildIsolatedReferenceCore(planningWritingLanguage, globalReceiptEffect))
+    } else {
+      const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+      planningWritingLanguage = core?.writingLanguage ?? context.writingLanguage
+      planningConfigSummary = core
+        ? JSON.stringify(core)
+        : currentNovelConfigSummary(planningWritingLanguage)
+    }
+    planningTemplate = await resolveImportBlueprintTemplateSafely(session, planningWritingLanguage)
+  }
+  const savedPriorBlueprintsForPlanning = (): PriorImportBlueprintSummary[] => {
+    if (planningReferenceIsolated || planningRunPurpose === 'reference') {
+      return [...receiptPriorBlueprints.values()]
+    }
+    const merged = new Map<number, PriorImportBlueprintSummary>(bookPriorBlueprints)
+    for (const [chapterNumber, summary] of receiptPriorBlueprints) {
+      if (!bookChapterNumbers.has(chapterNumber) && !merged.has(chapterNumber)) {
+        merged.set(chapterNumber, summary)
+      }
+    }
+    return [...merged.values()]
+  }
+  let consecutiveCharacterFailures = 0
+  let lastCharacterFailureCode: FinalizedCharacterValidationErrorCode | null = null
+  let characterCircuitBroken = false
+  let circuitStateInitialized = false
+  const restoreAuthorCircuitState = async (run: ImportRunSnapshot): Promise<void> => {
+    if (circuitStateInitialized) return
+    const completedChapters = (run.completedBatches['author-postprocess'] ?? [])
+      .map(id => Number(/^chapter:(\d+)$/u.exec(id)?.[1]))
+      .filter(n => Number.isSafeInteger(n) && n > 0)
+      .sort((a, b) => a - b)
+    if (completedChapters.length === 0) { circuitStateInitialized = true; return }
+    const list = await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-list')
+    if (!Array.isArray(list)) throw authorError(context.interfaceLocale, { note: note('读取角色待修清单失败，未能恢复导入进度，请重试。', 'Failed to read character repairs; could not resume import. Please try again.', '人物状態の未補修リストを読み込めなかったため、取り込みを再開できませんでした。再試行してください。') })
+    if (list.length === 0) { circuitStateInitialized = true; return }
+    const receipt = await ipc.invokeWithProjectSession(session, 'db:import-run-effect-receipt-get', run.id, 'author-commit', 'done', projectPath)
+    const drafts = receipt?.state === 'committed' && receipt.kind === 'author-finalized-batch' ? (receipt.effectReceipt as FinalizedDraftImportReceipt).drafts : []
+    const draftByChapter = new Map(drafts.map(draft => [draft.chapterNumber, draft]))
+    const byFinalization = new Map(list.map(item => [item.finalizationId, item]))
+    const completedDrafts = completedChapters.map(n => draftByChapter.get(n)).filter((d): d is NonNullable<typeof d> => d !== undefined)
+    const broken = completedDrafts.map(d => byFinalization.get(d.finalizationId)).find(item => item?.kind === 'circuit-broken')
+    if (broken) {
+      characterCircuitBroken = true
+      lastCharacterFailureCode = whitelistedCharacterValidationCode(broken.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+      circuitStateInitialized = true
+      return
+    }
+    let trailingFailed = 0
+    for (let i = completedDrafts.length - 1; i >= 0; i -= 1) {
+      const draft = completedDrafts[i]!
+      const repair = byFinalization.get(draft.finalizationId)
+      if (repair?.kind === 'chapter-failed') {
+        trailingFailed += 1
+        lastCharacterFailureCode ??= whitelistedCharacterValidationCode(repair.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+        continue
+      }
+      const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-meta', draft.draftId, projectPath)
+      if (!meta || meta.status !== 'finalized') continue
+      break
+    }
+    consecutiveCharacterFailures = trailingFailed
+    if (trailingFailed >= AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD) characterCircuitBroken = true
+    circuitStateInitialized = true
   }
   return {
     interfaceLocale: context.interfaceLocale,
@@ -155,6 +454,7 @@ function productionDependencies(
       context.data.importRunExecution = start.execution
       return start
     },
+    prepareBlueprintPlanning: loadBlueprintPlanningBudget,
     renewExecution: async (runId, execution) => {
       const renewed = required(
         await ipc.invokeWithProjectSession(
@@ -215,12 +515,18 @@ function productionDependencies(
         throw importRecordError(context.interfaceLocale, 'error.importRecordNotCommitted')
       }
       if (isReferenceIsolatedEffectReceipt(durableReceipt.effectReceipt)) {
+        if (isReferenceIsolatedBlueprintReceipt(durableReceipt.effectReceipt)) {
+          recordPriorBlueprintItems(receiptPriorBlueprints, durableReceipt.effectReceipt.blueprints, { skipRetained: true })
+        }
         return
       }
       if (durableReceipt.kind === 'chapter-blueprint-range') {
         const committed = durableReceipt.effectReceipt as BlueprintRangeCommitReceipt | undefined
         if (!committed?.characterSyncOperation?.operationId) {
           throw importRecordError(context.interfaceLocale, 'error.importRecordBlueprintIncomplete')
+        }
+        if (Array.isArray(committed.characterSyncInput)) {
+          recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, { skipRetained: true })
         }
         await retryDirectoryCharacterSync(
           committed.characterSyncOperation.operationId,
@@ -316,24 +622,79 @@ function productionDependencies(
       const { InferBlueprintsPerChapterCommand } = await import('./commands/import-novel.command')
       await new InferBlueprintsPerChapterCommand(
         undefined,
-        async request => (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt,
+        async request => {
+          const committed = (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
+          if (isReferenceIsolatedBlueprintReceipt(committed)) {
+            recordPriorBlueprintItems(receiptPriorBlueprints, committed.blueprints, { skipRetained: true })
+          } else if (Array.isArray(committed?.characterSyncInput)) {
+            recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, { skipRetained: true })
+            if (run.purpose !== 'reference') {
+              for (const item of committed.characterSyncInput) {
+                if (typeof item.chapterNumber === 'number') bookChapterNumbers.add(item.chapterNumber)
+              }
+              recordPriorBlueprintItems(bookPriorBlueprints, committed.characterSyncInput, { skipRetained: true })
+            }
+          }
+          return committed
+        },
         run.referenceIsolated === true,
         true,
       ).execute({ step: {} as never, context, callbacks })
     },
-    planBlueprintBatches: chapters => {
-      const planned = planImportBlueprintBatches(chapters, context.generationModelId)
-      if (planned.oversizedChapters.length > 0) {
+    resolveInitialBlueprintBatchCap: run => {
+      const planningModelId = routeModelId('import-blueprints') ?? context.generationModelId
+      const profile = resolveBlueprintModelBatchProfile(planningModelId, {
+        operation: 'import-blueprints',
+        writingLanguage: planningWritingLanguage,
+      })
+      const capKey = profile.modelId && profile.modelRevision
+        ? importBlueprintModelCapKey(profile.modelId, profile.modelRevision)
+        : null
+      const rawHistoricalCap = capKey ? run.downscaledBlueprintBatchCaps?.[capKey] : undefined
+      const historicalCap = typeof rawHistoricalCap === 'number'
+        && Number.isSafeInteger(rawHistoricalCap)
+        && rawHistoricalCap >= 1
+        ? rawHistoricalCap
+        : undefined
+      return historicalCap !== undefined
+        ? Math.min(profile.initialBatchSize, historicalCap)
+        : profile.initialBatchSize
+    },
+    planBlueprintBatches: (chapters, priorPlannedChapterNumbers, maxBatchSize, options) => {
+      const planningModelId = routeModelId('import-blueprints') ?? context.generationModelId
+      const planned = planImportBlueprintBatches(chapters, planningModelId, {
+        configSummary: planningConfigSummary,
+        savedBlueprints: savedPriorBlueprintsForPlanning(),
+        maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        ...(maxBatchSize !== undefined ? { maxBatchSize } : {}),
+        ...(hasUnreadableAncestorPriorReceipts ? { reserveMissingPriorSlots: true } : {}),
+        ...(priorPlannedChapterNumbers?.length ? { priorPlannedChapterNumbers } : {}),
+        planningSkillContent: context.writingSkills?.planning?.content,
+        templateContent: planningTemplate?.content,
+        taskGuidance: planningTemplate?.taskGuidance,
+        systemRole: planningTemplate?.systemRole,
+        writingLanguage: planningWritingLanguage,
+      })
+      const relevantOversized = options?.onlyFirstBatch
+        ? planned.oversizedChapters.filter(chapter => chapter.number === chapters[0]?.number)
+        : planned.oversizedChapters
+      if (relevantOversized.length > 0) {
         throw authorError(context.interfaceLocale, {
-          note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+          note: blueprintChapterOversizedNote(relevantOversized[0]!.number),
         })
       }
       return planned.batches
     },
-    listBlueprintChapterNumbers: async () => new Set(
-      (await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath))
-        .map(blueprint => blueprint.chapterNumber),
-    ),
+    listBlueprintChapterNumbers: async () => {
+      const blueprints = await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath)
+      bookChapterNumbers.clear()
+      bookPriorBlueprints.clear()
+      for (const blueprint of blueprints) {
+        bookChapterNumbers.add(blueprint.chapterNumber)
+      }
+      recordPriorBlueprintItems(bookPriorBlueprints, blueprints)
+      return new Set(bookChapterNumbers)
+    },
     commitAuthorManuscript: async (run, commit) => {
       if (!run.authorityFingerprint || !run.manifestFingerprint) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importAuthorAuthorityMissing') })
@@ -384,33 +745,79 @@ function productionDependencies(
       if (!current || !sameProjectSessionContext(session, projectSessionContextFromProject(current))) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importProjectChangedBeforeContinuity') })
       }
+      await restoreAuthorCircuitState(run)
       const { RunFinalizePostProcessCommand } = await import('./commands/finalize-chapter.command')
-      const status = await new RunFinalizePostProcessCommand({
+      const finalizedSource: FinalizedSourceIdentity = {
+        draftId: draft.draftId,
+        finalizationId: draft.finalizationId,
+        chapterNumber: chapter.number,
+        contentHash: draft.contentHash,
+      }
+      let currentStepKey: string | null = null
+      const baseParams = {
         project: current,
         chapterNumber: chapter.number,
         chapterTitle: chapter.title,
         draftId: draft.draftId,
-        finalizedSource: {
-          draftId: draft.draftId,
-          finalizationId: draft.finalizationId,
-          chapterNumber: chapter.number,
-          contentHash: draft.contentHash,
-        },
-        sourceLabel: textForLocale(
-          run.locale,
-          `第${chapter.number}章作者原稿定稿`,
-          `Author manuscript Chapter ${chapter.number} finalization`,
-        ),
+        finalizedSource,
+        sourceLabel: textForLocale(run.locale, `第${chapter.number}章作者原稿定稿`, `Author manuscript Chapter ${chapter.number} finalization`),
         stopOnFailure: true,
         onlyFailed: true,
         retryInvalidResult: true,
         skipBlueprintStateCheck: true,
-        onStepStart: label => callbacks.setActivityText?.(textForLocale(
-          run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`,
-        )),
-      }).execute({ step: {} as never, context, callbacks })
-      if (!status.allCriticalPassed) {
-        throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
+        onStepStart: (label: string, stepKey?: string) => {
+          currentStepKey = stepKey ?? null
+          callbacks.setActivityText?.(textForLocale(run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`))
+        },
+      }
+      if (characterCircuitBroken) {
+        const failureCode = lastCharacterFailureCode ?? CIRCUIT_BREAKER_FALLBACK_CODE
+        const status = await new RunFinalizePostProcessCommand({ ...baseParams, skipStepReasons: { character_cards: failureCode } }).execute({ step: {} as never, context, callbacks })
+        if (!status.allCriticalPassed) throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
+        await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-record', {
+          finalizationId: draft.finalizationId, draftId: draft.draftId, chapterNumber: chapter.number, chapterTitle: chapter.title,
+          kind: 'circuit-broken', failureCode,
+          summary: textForLocale(run.locale, '已连续 3 章角色状态提取失败，本章已自动跳过角色提取以节省调用，结束后可在待修清单切换模型补修', 'Skipped character extraction after 3 consecutive failures to save calls; switch models in the repair list afterward.'),
+          failedItems: [],
+        })
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+        callbacks.log(textForLocale(run.locale, `第 ${chapter.number} 章已完成知识库与剧情要点，角色状态按熔断跳过并记入待修清单`, `Chapter ${chapter.number} finished knowledge base and plot notes; character extraction was skipped under circuit breaker and recorded for repair.`))
+        return
+      }
+      try {
+        const status = await new RunFinalizePostProcessCommand({
+          ...baseParams,
+          allowPartialCommit: true,
+          onCharacterPartialRepair: () => {
+            globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+          },
+        }).execute({ step: {} as never, context, callbacks })
+        if (!status.allCriticalPassed) throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
+        consecutiveCharacterFailures = 0
+        lastCharacterFailureCode = null
+      } catch (error) {
+        if (context.cancelled || currentStepKey !== 'character_cards') throw error
+        const failureCode = whitelistedCharacterValidationCode(error)
+        if (!failureCode) throw error
+        const details = await recordCharacterFailedRepair(
+          session,
+          finalizedSource,
+          chapter.title,
+          failureCode,
+          (zhCNText, enUSText) => textForLocale(run.locale, zhCNText, enUSText),
+        )
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+        consecutiveCharacterFailures += 1
+        lastCharacterFailureCode = failureCode
+        callbacks.log(textForLocale(run.locale, `第 ${chapter.number} 章角色状态提取失败（${details.summary}），已记入待修清单，继续处理后续章节`, `Chapter ${chapter.number} character extraction failed (${details.summary}). Added to the repair list; continuing with remaining chapters.`))
+        if (consecutiveCharacterFailures >= AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD) {
+          characterCircuitBroken = true
+          callbacks.log(textForLocale(
+            run.locale,
+            '已连续 3 章角色状态提取失败，已自动暂停后续章节的角色卡提取以节省调用；其余章节的正文、知识库与要点会继续完成，结束后可在待修清单切换模型统一补修',
+            'Character extraction failed for 3 consecutive chapters. Paused character extraction for the remaining chapters to save calls; manuscript, knowledge base, and plot notes will continue, and you can switch models in the repair list afterward.',
+          ))
+        }
       }
     },
     refresh: async run => {
@@ -472,6 +879,7 @@ function importStep(
   return {
     name: { key: `import.${stage}` } as const,
     executor: async (_step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
+      assertNoActiveCharacterRepair(context.projectSession, context.interfaceLocale)
       await new ImportRunOrchestrator(productionDependencies(context, callbacks))
         .executeStage(run.id, stage, executionOwner, context, callbacks)
     },
@@ -649,6 +1057,7 @@ export type ImportCostEstimateOptions = Pick<
 > & {
   styleSample?: StyleSampleSelectionStats
   writingLanguage?: WritingLanguage
+  blueprintBatchSize?: number
 }
 
 export interface ModularImportCostEstimate {
@@ -717,7 +1126,15 @@ export function estimateImportCost(
   const includeBlueprints = !options.skipBlueprints
   const styleTokens = includeStyle ? dynamicStyleTokens : 0
   const globalTokens = includeGlobal ? 15_000 : 0
-  const blueprintCalls = includeBlueprints ? Math.ceil(chapterCount / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : 0
+  const effectiveBlueprintBatchSize = typeof options.blueprintBatchSize === 'number'
+    && Number.isSafeInteger(options.blueprintBatchSize)
+    && options.blueprintBatchSize >= 1
+    ? options.blueprintBatchSize
+    : resolveBlueprintModelBatchProfile(undefined, {
+        operation: 'import-blueprints',
+        writingLanguage: options.writingLanguage,
+      }).initialBatchSize
+  const blueprintCalls = includeBlueprints ? Math.ceil(chapterCount / effectiveBlueprintBatchSize) : 0
   const blueprintTokens = includeBlueprints ? 4_000 * chapterCount : 0
   const estimatedCalls = (includeStyle ? 1 : 0) + (includeGlobal ? 1 : 0) + blueprintCalls
   const knowledgeWeight = options.skipKnowledge ? 0 : Math.ceil(chapterCount / 50)

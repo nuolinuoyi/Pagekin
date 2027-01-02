@@ -179,6 +179,12 @@ export function writeKnowledgeCopy(projectStorageRoot: string, docId: string, co
   }
 }
 
+export function removeKnowledgeCopy(projectStorageRoot: string, docId: string): void {
+  const file = knowledgeCopyPath(projectStorageRoot, docId)
+  copyVerdicts.delete(file)
+  fs.rmSync(file, { force: true })
+}
+
 export function knowledgeCopyIndexed(copy: KnowledgeCopy): boolean {
   return !copy.indexDirty && contentHash(copy.content) === copy.indexedHash
 }
@@ -423,7 +429,7 @@ async function vectorDimensionFromTable(table: lancedb.Table): Promise<number | 
   if (fieldDimension !== undefined) return fieldDimension
 
   if (!vectorField) return undefined
-  const rows = await table.query().select(['vector']).limit(1).toArray()
+  const rows = await table.query().where('vector IS NOT NULL').select(['vector']).limit(1).toArray()
   const vector = rows[0] && asNumberArray((rows[0] as { vector?: unknown }).vector)
   return vector?.length || undefined
 }
@@ -677,21 +683,46 @@ function recordsForSchema(records: ReadonlyArray<Record<string, unknown>>, schem
   })
 }
 
-async function appendCompatibleRecords(table: lancedb.Table, records: ReadonlyArray<Record<string, unknown>>): Promise<void> {
-  if (records.length === 0) return
-  await ensureCorpusKindColumn(table)
+function recordsForMergeSchema(records: ReadonlyArray<Record<string, unknown>>, schema: { fields: Array<{ name: string }> }): Record<string, unknown>[] {
+  return records.map((record) => {
+    const compatible: Record<string, unknown> = {}
+    for (const field of schema.fields) {
+      compatible[field.name] = record[field.name] === undefined ? null : record[field.name]
+    }
+    return compatible
+  })
+}
+
+async function ensureNullableCanonicalVectorColumn(table: lancedb.Table, assertActive?: () => void): Promise<void> {
   const schema = await table.schema()
+  const vectorField = schema.fields.find(field => field.name === 'vector')
+  if (!vectorField || vectorField.nullable) return
+  assertActive?.()
+  await table.alterColumns([{ path: 'vector', nullable: true }])
+}
+
+async function appendCompatibleRecords(
+  table: lancedb.Table,
+  records: ReadonlyArray<Record<string, unknown>>,
+  assertActive?: () => void,
+): Promise<void> {
+  if (records.length === 0) return
+  await ensureCorpusKindColumn(table, assertActive)
+  const schema = await table.schema()
+  assertActive?.()
   await table.add(recordsForSchema(records, schema))
 }
 
-async function ensureCorpusKindColumn(table: lancedb.Table): Promise<void> {
+async function ensureCorpusKindColumn(table: lancedb.Table, assertActive?: () => void): Promise<void> {
   const schema = await table.schema()
   if (schema.fields.some(field => field.name === 'corpusKind')) return
+  assertActive?.()
   await table.addColumns([{ name: 'corpusKind', valueSql: "'unknown'" }])
 }
 
-async function ensureMaterialRoleColumn(table: lancedb.Table): Promise<void> {
+async function ensureMaterialRoleColumn(table: lancedb.Table, assertActive?: () => void): Promise<void> {
   if (await tableSupportsField(table, 'materialRole')) return
+  assertActive?.()
   await table.addColumns([{ name: 'materialRole', valueSql: 'CAST(NULL AS STRING)' }])
 }
 
@@ -699,12 +730,23 @@ async function appendCanonicalRecords(
   db: lancedb.Connection,
   tableNames: readonly string[],
   records: ReadonlyArray<ChunkRecord>,
+  assertActive?: () => void,
 ): Promise<void> {
   if (!tableNames.includes(TABLE_NAME)) {
-    await db.createTable(TABLE_NAME, recordsForSchema(records, canonicalChunkSchema()), { schema: canonicalChunkSchema() })
+    assertActive?.()
+    const created = await db.createTable(TABLE_NAME, recordsForSchema(records, canonicalChunkSchema()), { schema: canonicalChunkSchema() })
+    created?.close?.()
     return
   }
-  await appendCompatibleRecords(await db.openTable(TABLE_NAME), records)
+  const table = await db.openTable(TABLE_NAME)
+  try {
+    if (records.some(record => record.vector === undefined)) {
+      await ensureNullableCanonicalVectorColumn(table, assertActive)
+    }
+    await appendCompatibleRecords(table, records, assertActive)
+  } finally {
+    table.close()
+  }
 }
 
 interface EmbeddingWrite {
@@ -720,14 +762,21 @@ async function appendEmbeddingRecords(
   records: ReadonlyArray<ChunkRecord>,
   dimension: number,
   identity: Required<EmbeddingSpaceIdentity>,
+  assertActive?: () => void,
 ): Promise<EmbeddingWrite> {
   const existing = spaceForIdentity(registry, identity, dimension)
   if (existing) {
-    await appendCompatibleRecords(await db.openTable(existing.tableName), records)
+    const table = await db.openTable(existing.tableName)
+    try {
+      await appendCompatibleRecords(table, records, assertActive)
+    } finally {
+      table.close()
+    }
     return { space: existing, tableName: existing.tableName, newlyCreated: false }
   }
 
   const space = nextSpace(registry, identity, dimension)
+  assertActive?.()
   await createOwnedEmbeddingTable(projectPath, db, space, records, embeddingChunkSchema(dimension))
   return { space, tableName: space.tableName, newlyCreated: true }
 }
@@ -746,8 +795,12 @@ async function compensateEmbeddingWrite(
     }
 
     const table = await db.openTable(write.tableName)
-    for (const recordId of recordIds) {
-      await table.delete(`id = '${recordId.replace(/'/g, "''")}'`)
+    try {
+      for (const recordId of recordIds) {
+        await table.delete(`id = '${recordId.replace(/'/g, "''")}'`)
+      }
+    } finally {
+      table.close()
     }
   } catch (error) {
     console.warn(`[AI Novel VectorStore] 补偿嵌入写入 ${write.tableName} 失败:`, error)
@@ -755,10 +808,11 @@ async function compensateEmbeddingWrite(
 }
 
 async function idsWithVectors(db: lancedb.Connection, space: EmbeddingSpace): Promise<unknown[]> {
-  const table = await db.openTable(space.tableName)
-  if (await vectorDimensionFromTable(table) !== space.vectorDimension) return []
-  const rows = await table.query().where('vector IS NOT NULL').select(['id']).toArray()
-  return rows.map(row => (row as { id?: unknown }).id)
+  return withTable(db, space.tableName, async table => {
+    if (await vectorDimensionFromTable(table) !== space.vectorDimension) return []
+    const rows = await table.query().where('vector IS NOT NULL').select(['id']).toArray()
+    return rows.map(row => (row as { id?: unknown }).id)
+  })
 }
 
 async function completeForCanonicalTable(
@@ -787,11 +841,12 @@ async function verifyQueryableEmbeddingSpace(
   db: lancedb.Connection,
   space: EmbeddingSpace,
 ): Promise<boolean> {
-  const table = await db.openTable(space.tableName)
-  const rows = await table.query().select(['vector']).limit(1).toArray()
-  const probe = rows[0] && asNumberArray((rows[0] as { vector?: unknown }).vector)
-  if (!probe || !vectorIsUsable(probe, space.vectorDimension)) return false
-  return (await table.search(probe).limit(1).toArray()).length > 0
+  return withTable(db, space.tableName, async table => {
+    const rows = await table.query().where('vector IS NOT NULL').select(['vector']).limit(1).toArray()
+    const probe = rows[0] && asNumberArray((rows[0] as { vector?: unknown }).vector)
+    if (!probe || !vectorIsUsable(probe, space.vectorDimension)) return false
+    return (await table.search(probe).limit(1).toArray()).length > 0
+  })
 }
 
 function registryWithActiveGeneration(
@@ -984,7 +1039,18 @@ async function reconciledVectorIds(
 ): Promise<Set<string> | undefined> {
   return withTable(db, space.tableName, async table => {
     if (await vectorDimensionFromTable(table) !== space.vectorDimension) return undefined
-    const vectorised = await vectorisedIdsForSpace(db, space)
+    const rawVectorIds = await idsWithVectors(db, space)
+    if (rawVectorIds.some(id => typeof id !== 'string' || !id)) return undefined
+    const vectorised = new Set(rawVectorIds as string[])
+    if (vectorised.size !== rawVectorIds.length) return undefined
+    if (space.tableName === TABLE_NAME) {
+      if (await table.countRows() !== canonicalIds.size) return undefined
+      for (const id of vectorised) {
+        if (!canonicalIds.has(id)) return undefined
+      }
+      if (space.status !== 'active' && vectorised.size < canonicalIds.size) return undefined
+      return vectorised
+    }
     const orphans = [...vectorised].filter(id => !canonicalIds.has(id))
     if (orphans.length > 0) {
       if (space.status === 'active') return undefined
@@ -1038,6 +1104,7 @@ async function discardSpaces(
 ): Promise<void> {
   const removed = new Set<EmbeddingSpace>()
   for (const space of unwanted) {
+    if (!space.tableName.startsWith(EMBEDDING_TABLE_PREFIX)) continue
     try {
       await db.dropTable(space.tableName)
       removed.add(space)
@@ -1064,7 +1131,23 @@ export async function storeRebuiltVectors(
     const current = readRegistry(projectPath)?.spaces.find(({ generation, createdAt }) => generation === space.generation && createdAt === space.createdAt)
     if (!current || current.status === 'inactive') throw new Error('EMBEDDING_SPACE_CHANGED')
     const vectors = new Map(embedded.map(({ id, vector }) => [id, vector]))
+    if (vectors.size === 0) return 0
     const filter = idFilter([...vectors.keys()])
+    if (space.tableName === TABLE_NAME) {
+      return changeTablesOrRestore(db, [TABLE_NAME], async ([table]) => {
+        await ensureCorpusKindColumn(table)
+        const stored = new Set((await table.query().where(`(${filter}) AND vector IS NOT NULL`).select(['id']).toArray() as Array<{ id: string }>).map(({ id }) => id))
+        const rows = (await table.query().where(filter).toArray() as ChunkRecord[]).filter(({ id }) => !stored.has(id))
+        if (rows.length === 0) return 0
+        const schema = await table.schema()
+        const records = recordsForMergeSchema(
+          rows.map(row => ({ ...row, vector: vectors.get(row.id)! })),
+          schema,
+        )
+        await table.mergeInsert('id').whenMatchedUpdateAll().execute(records)
+        return records.length
+      })
+    }
     return withTable(db, space.tableName, async table => {
       const stored = new Set((await table.query().where(filter).select(['id']).toArray() as Array<{ id: string }>).map(({ id }) => id))
       const rows = await withTable(db, TABLE_NAME, chunks => chunks.query().where(filter).toArray()) as ChunkRecord[]
@@ -1079,15 +1162,25 @@ async function writeDocumentInfo(
   db: lancedb.Connection,
   tableNames: readonly string[],
   docInfo: DocumentInfo,
+  options?: { assertActive?: () => void; onWriteAttempt?: () => void },
 ): Promise<void> {
   if (!tableNames.includes(DOCS_TABLE_NAME)) {
-    await db.createTable(DOCS_TABLE_NAME, [docInfo])
+    options?.assertActive?.()
+    options?.onWriteAttempt?.()
+    const created = await db.createTable(DOCS_TABLE_NAME, [docInfo])
+    created?.close?.()
     return
   }
   const docsTable = await db.openTable(DOCS_TABLE_NAME)
-  await ensureCorpusKindColumn(docsTable)
-  if (docInfo.materialRole) await ensureMaterialRoleColumn(docsTable)
-  await docsTable.add([docInfo])
+  try {
+    await ensureCorpusKindColumn(docsTable, options?.assertActive)
+    if (docInfo.materialRole) await ensureMaterialRoleColumn(docsTable, options?.assertActive)
+    options?.assertActive?.()
+    options?.onWriteAttempt?.()
+    await docsTable.add([docInfo])
+  } finally {
+    docsTable.close()
+  }
 }
 
 async function pruneSupersededDocuments(
@@ -1125,27 +1218,38 @@ async function rollbackCurrentWrite(
   db: lancedb.Connection,
   chunkIds: readonly string[],
   docId: string,
-): Promise<void> {
+): Promise<{ documentStillPresent: boolean }> {
+  let documentStillPresent = false
   try {
     const tableNames = await db.tableNames()
     const escapedDocId = docId.replace(/'/g, "''")
     for (const tableName of tableNames) {
       try {
         const table = await db.openTable(tableName)
-        if (tableName === DOCS_TABLE_NAME) {
-          await table.delete(`id = '${escapedDocId}'`)
-        } else if (tableName === TABLE_NAME || tableName.startsWith(EMBEDDING_TABLE_PREFIX)) {
-          for (const chunkId of chunkIds) {
-            await table.delete(`id = '${chunkId.replace(/'/g, "''")}'`)
+        try {
+          if (tableName === DOCS_TABLE_NAME) {
+            await table.delete(`id = '${escapedDocId}'`)
+            if (await table.countRows(`id = '${escapedDocId}'`) > 0) {
+              documentStillPresent = true
+            }
+          } else if (tableName === TABLE_NAME || tableName.startsWith(EMBEDDING_TABLE_PREFIX)) {
+            for (const chunkId of chunkIds) {
+              await table.delete(`id = '${chunkId.replace(/'/g, "''")}'`)
+            }
           }
+        } finally {
+          table.close()
         }
       } catch (error) {
+        if (tableName === DOCS_TABLE_NAME) documentStillPresent = true
         console.warn(`[AI Novel VectorStore] 回滚 ${tableName} 的本次写入失败:`, error)
       }
     }
   } catch (error) {
+    documentStillPresent = true
     console.warn('[AI Novel VectorStore] 读取回滚目标失败:', error)
   }
+  return { documentStillPresent }
 }
 
 export async function addChunks(
@@ -1161,6 +1265,8 @@ export async function addChunks(
     corpusKind?: KnowledgeCorpusKind
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
+    assertActive?: () => void
+    onPublished?: () => void
   },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
   return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, metadata))
@@ -1174,6 +1280,7 @@ function writtenTables(names: readonly string[]): KnowledgeTables {
 }
 
 export async function tidyRebuiltVectors(projectPath: string, tableName: string): Promise<void> {
+  if (!tableName.startsWith(EMBEDDING_TABLE_PREFIX)) return
   return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () =>
     tidyKnowledgeTables(projectPath, () => getConnection(projectPath), () => ({ text: [], vectors: [tableName] })))
 }
@@ -1191,6 +1298,8 @@ async function addChunksInternal(
     corpusKind?: KnowledgeCorpusKind
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
+    assertActive?: () => void
+    onPublished?: () => void
   },
   options?: { tidy?: boolean },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
@@ -1204,6 +1313,7 @@ async function addChunksInternal(
 
   let db: lancedb.Connection | undefined
   let rollbackRequired = false
+  let documentWriteAttempted = false
   let chunkIds: string[] = []
   let embeddingWrite: EmbeddingWrite | undefined
   try {
@@ -1247,6 +1357,8 @@ async function addChunksInternal(
         ...record,
         vector: validation.vectors![index],
       }))
+      metadata?.assertActive?.()
+      rollbackRequired = true
       embeddingWrite = await appendEmbeddingRecords(
         projectPath,
         db,
@@ -1254,6 +1366,7 @@ async function addChunksInternal(
         vectorRecords,
         validation.dimension,
         identity,
+        metadata?.assertActive,
       )
     }
 
@@ -1266,16 +1379,25 @@ async function addChunksInternal(
       corpusKind,
       ...(metadata?.materialRole ? { materialRole: metadata.materialRole } : {}),
     }
-    rollbackRequired = true
-    await writeDocumentInfo(db, tableNames, docInfo)
+    metadata?.assertActive?.()
+    await writeDocumentInfo(db, tableNames, docInfo, {
+      assertActive: metadata?.assertActive,
+      onWriteAttempt: () => {
+        rollbackRequired = true
+        documentWriteAttempted = true
+      },
+    })
 
-    await appendCanonicalRecords(db, await db.tableNames(), canonicalRecords)
+    if (embeddingWrite?.tableName !== TABLE_NAME) {
+      await appendCanonicalRecords(db, await db.tableNames(), canonicalRecords, metadata?.assertActive)
+    }
 
     if (embeddingWrite) {
       await finaliseEmbeddingWrite(projectPath, db, registry, embeddingWrite)
     }
 
     rollbackRequired = false
+    metadata?.onPublished?.()
 
     let removed: string[] | undefined
     if (metadata?.supersedes) {
@@ -1290,7 +1412,10 @@ async function addChunksInternal(
     return { success: true, chunkCount: chunks.length, ...(removed ? { removed } : {}) }
   } catch (error) {
     if (rollbackRequired && db) {
-      await rollbackCurrentWrite(db, chunkIds, docId)
+      const { documentStillPresent } = await rollbackCurrentWrite(db, chunkIds, docId)
+      if (documentWriteAttempted && documentStillPresent) {
+        metadata?.onPublished?.()
+      }
     }
     if (rollbackRequired && db && embeddingWrite) {
       await compensateEmbeddingWrite(db, embeddingWrite, chunkIds)
@@ -1327,28 +1452,59 @@ async function documentVectors(db: lancedb.Connection, tableName: string, filter
   }
 }
 
-function retireUnwritableSpace(projectPath: string, unwritable: readonly string[]): EmbeddingSpaceRegistry | undefined {
-  if (unwritable.length === 0) return undefined
-  const registry = readRegistry(projectPath)
+function retireUnavailableActiveSpace(
+  projectPath: string,
+  existingTables: readonly string[],
+  unwritable: readonly string[],
+): EmbeddingSpaceRegistry | undefined {
+  const registry = unwritable.length > 0
+    ? readRegistry(projectPath)
+    : ignoreFailureSync('读取嵌入登记失败，继续更新字词', () => readRegistry(projectPath))
   const active = registry && activeSpace(registry)
-  if (!registry || !active || !unwritable.includes(active.tableName)) return undefined
-  writeRegistry(projectPath, { ...registry, activeGeneration: null, spaces: registry.spaces.map(space => space === active ? { ...space, status: 'inactive' } : space) })
+  if (!registry || !active) return undefined
+  const missingPhysicalTable = active.tableName !== TABLE_NAME && !existingTables.includes(active.tableName)
+  if (!missingPhysicalTable && !unwritable.includes(active.tableName)) return undefined
+  writeRegistry(projectPath, {
+    ...registry,
+    activeGeneration: null,
+    spaces: registry.spaces.map(space => space === active ? { ...space, status: 'inactive' } : space),
+  })
   return registry
 }
 
 export async function restoreFinalChapterChunks(
   projectPath: string, docId: string, fileName: string, chunks: string[],
   chapter: { chapterNumber: number; chapterTitle: string }, commitCopy: () => void,
+  assertActive?: () => void,
 ): Promise<void> {
   const projectStorageRoot = getProjectDataRoot(projectPath)
   return withKnowledgeSourceGate(projectStorageRoot, async () => {
     const db = await getConnection(projectPath)
     const before = await db.tableNames()
     const targets = [DOCS_TABLE_NAME, TABLE_NAME]
+    const escapedDocId = docId.replace(/'/g, "''")
+    const chunkFilter = `\`docId\` = '${escapedDocId}'`
+    const docFilter = `id = '${escapedDocId}'`
+    const dirtyVectorTables: string[] = []
+    for (const name of before.filter(tableName => tableName.startsWith(EMBEDDING_TABLE_PREFIX))) {
+      const hasResidual = await ignoreFailure(`检查定稿残留向量表 ${name} 失败`, () =>
+        withTable(db, name, async table => await table.countRows(chunkFilter) > 0))
+      if (hasResidual) dirtyVectorTables.push(name)
+    }
+    const existingTargets = [...targets.filter(name => before.includes(name)), ...dirtyVectorTables]
     try {
-      await changeTablesOrRestore(db, targets.filter(name => before.includes(name)), async () => {
+      await changeTablesOrRestore(db, existingTargets, async (tables) => {
+        for (let index = 0; index < existingTargets.length; index += 1) {
+          const name = existingTargets[index]
+          const table = tables[index]
+          const filter = name === DOCS_TABLE_NAME ? docFilter : chunkFilter
+          if (await table.countRows(filter) > 0) {
+            assertActive?.()
+            await table.delete(filter)
+          }
+        }
         const result = await addChunksInternal(projectPath, docId, fileName, chunks, undefined, KNOWLEDGE_COPY_MARKER + docId,
-          { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' },
+          { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter', assertActive },
           { tidy: false })
         if (!result.success) throw new Error(result.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED')
         commitCopy()
@@ -1367,37 +1523,135 @@ export async function restoreFinalChapterChunks(
   })
 }
 
-export async function replaceDocumentChunks(projectPath: string, docId: string, chunks: string[], copy: KnowledgeCopy): Promise<{ success: boolean; chunkCount: number; error?: string }> {
+export interface ReplaceDocumentChunksOptions {
+  assertActive?: () => void
+  beforeWriteCopy?: () => void
+  writeCopy?: boolean
+}
+
+export async function replaceDocumentChunks(
+  projectPath: string,
+  docId: string,
+  chunks: string[],
+  copy: KnowledgeCopy,
+  options?: ReplaceDocumentChunksOptions,
+): Promise<{ success: boolean; chunkCount: number; error?: string }> {
   const projectStorageRoot = getProjectDataRoot(projectPath)
   return withKnowledgeSourceGate(projectStorageRoot, async () => {
     let beforeRetiring: EmbeddingSpaceRegistry | undefined
+    let db: lancedb.Connection | undefined
+    let hasCanonical = true
     try {
-      const db = await getConnection(projectPath)
-      const vectorTables = (await db.tableNames()).filter(name => name.startsWith(EMBEDDING_TABLE_PREFIX))
-      const filter = `\`docId\` = '${docId.replace(/'/g, "''")}'`
+      options?.assertActive?.()
+      if (!validateChunks(chunks)) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
+      db = await getConnection(projectPath)
+      const before = await db.tableNames()
+      if (!before.includes(DOCS_TABLE_NAME)) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
+      hasCanonical = before.includes(TABLE_NAME)
+      const vectorTables = before.filter(name => name.startsWith(EMBEDDING_TABLE_PREFIX))
+      const escapedDocId = docId.replace(/'/g, "''")
+      const filter = `\`docId\` = '${escapedDocId}'`
       const known = new Map<string, Map<string, number[]>>()
       for (const name of vectorTables) {
         const vectors = await documentVectors(db, name, filter)
         if (vectors) known.set(name, vectors)
       }
-      await changeTablesOrRestore(db, [TABLE_NAME, DOCS_TABLE_NAME, ...known.keys()], async ([canonical, documents, ...writable]) => {
-        const previous = await canonical.query().filter(filter).toArray()
-        if (!previous.length || !validateChunks(chunks)) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
-        const records = chunks.map((text, chunkIndex) => ({ ...previous[0], id: randomUUID(), text, chunkIndex, totalChunks: chunks.length }))
-        beforeRetiring = retireUnwritableSpace(projectPath, vectorTables.filter(name => !known.has(name)))
-        for (const [index, vectors] of [...known.values()].entries()) {
-          await writable[index].delete(filter)
-          await appendCompatibleRecords(writable[index], records.filter(({ text }) => vectors.has(text)).map(record => ({ ...record, vector: vectors.get(record.text) })))
+      options?.assertActive?.()
+      const targetNames = hasCanonical
+        ? [TABLE_NAME, DOCS_TABLE_NAME, ...known.keys()]
+        : [DOCS_TABLE_NAME, ...known.keys()]
+      await changeTablesOrRestore(db, targetNames, async (tables) => {
+        const canonical = hasCanonical ? tables[0] : undefined
+        const documents = hasCanonical ? tables[1] : tables[0]
+        const writable = tables.slice(hasCanonical ? 2 : 1)
+        await ensureCorpusKindColumn(documents, options?.assertActive)
+        const docRows = await documents.query().filter(`id = '${escapedDocId}'`).toArray()
+        if (docRows.length !== 1) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
+        const doc = documentFromRow(docRows[0] as DocumentRow)
+        const previous = canonical ? await canonical.query().filter(filter).toArray() : []
+        const previousMeta = previous[0]
+          ? Object.fromEntries(Object.entries(previous[0]).filter(([key]) => key !== 'vector'))
+          : {}
+        const base = {
+          ...previousMeta,
+          docId: doc.id,
+          fileName: doc.fileName,
+          importedAt: doc.importedAt,
+          corpusKind: doc.corpusKind,
         }
-        await canonical.mergeInsert('id').whenNotMatchedInsertAll()
-          .whenNotMatchedBySourceDelete({ where: filter })
-          .execute(recordsForSchema(records, await canonical.schema()))
-        await documents.update({ where: `id = '${docId.replace(/'/g, "''")}'`, values: { chunkCount: chunks.length } })
-        writeKnowledgeCopy(projectStorageRoot, docId, { ...copy, indexedHash: contentHash(copy.content), indexDirty: false })
+        const records = chunks.map((text, chunkIndex) => ({
+          ...base,
+          id: randomUUID(),
+          text,
+          chunkIndex,
+          totalChunks: chunks.length,
+        }))
+        options?.assertActive?.()
+        options?.beforeWriteCopy?.()
+        beforeRetiring = retireUnavailableActiveSpace(projectPath, before, vectorTables.filter(name => !known.has(name)))
+        for (const [index, vectors] of [...known.values()].entries()) {
+          options?.assertActive?.()
+          await writable[index].delete(filter)
+          await appendCompatibleRecords(
+            writable[index],
+            records.filter(({ text }) => vectors.has(text)).map(record => ({ ...record, vector: vectors.get(record.text) })),
+            options?.assertActive,
+          )
+        }
+        if (canonical) {
+          await ensureCorpusKindColumn(canonical, options?.assertActive)
+          let canonicalSchema = await canonical.schema()
+          options?.assertActive?.()
+          const canonicalVectorField = canonicalSchema.fields.find(field => field.name === 'vector')
+          if (canonicalVectorField) {
+            const vectorDimension = dimensionFromField(canonicalVectorField)
+            const canonicalVectors = new Map<string, number[]>()
+            for (const row of previous) {
+              const text = (row as { text?: unknown }).text
+              const vector = asNumberArray((row as { vector?: unknown }).vector)
+              if (typeof text === 'string' && vector && vectorIsUsable(vector, vectorDimension)) {
+                canonicalVectors.set(text, vector)
+              }
+            }
+            const canonicalRecords = records.map(record => {
+              const vector = canonicalVectors.get(record.text)
+              return vector ? { ...record, vector } : record
+            })
+            if (!canonicalVectorField.nullable && canonicalRecords.some(record => !('vector' in record))) {
+              await ensureNullableCanonicalVectorColumn(canonical, options?.assertActive)
+              canonicalSchema = await canonical.schema()
+            }
+            options?.assertActive?.()
+            await canonical.mergeInsert('id').whenNotMatchedInsertAll()
+              .whenNotMatchedBySourceDelete({ where: filter })
+              .execute(recordsForMergeSchema(canonicalRecords, canonicalSchema))
+          } else {
+            await canonical.mergeInsert('id').whenNotMatchedInsertAll()
+              .whenNotMatchedBySourceDelete({ where: filter })
+              .execute(recordsForSchema(records, canonicalSchema))
+          }
+        } else {
+          options?.assertActive?.()
+          const created = await db!.createTable(TABLE_NAME, recordsForSchema(records, canonicalChunkSchema()), { schema: canonicalChunkSchema() })
+          created?.close?.()
+        }
+        options?.assertActive?.()
+        await documents.update({ where: `id = '${escapedDocId}'`, values: { chunkCount: chunks.length } })
+        options?.assertActive?.()
+        options?.beforeWriteCopy?.()
+        if (options?.writeCopy !== false) {
+          writeKnowledgeCopy(projectStorageRoot, docId, { ...copy, indexedHash: contentHash(copy.content), indexDirty: false })
+        }
       })
       queueKnowledgeTidy(projectPath, projectStorageRoot, () => getConnection(projectPath), writtenTables)
       return { success: true, chunkCount: chunks.length }
     } catch (error) {
+      if (!hasCanonical && db) {
+        const after = await ignoreFailure('回退重建索引时读取新表失败', () => db!.tableNames())
+        if (after?.includes(TABLE_NAME)) {
+          await ignoreFailure(`回退重建索引时删除新表 ${TABLE_NAME} 失败`, () => db!.dropTable(TABLE_NAME))
+        }
+      }
       const registry = beforeRetiring
       if (registry) ignoreFailureSync('没能恢复停用前的登记，查资料先只按字词', () => writeRegistry(projectPath, registry))
       return { success: false, chunkCount: 0, error: knowledgeFailureCode(error) }
@@ -1423,9 +1677,9 @@ export async function documentChunksWithoutVectors(
     if (!space) return undefined
     const db = await getConnection(projectPath)
     const filter = `\`docId\` = '${docId.replace(/'/g, "''")}'`
-    const idsIn = async (name: string) => (await withTable(db, name, table => table.query().where(filter).select(['id']).toArray()) as Array<{ id: string }>).map(({ id }) => id)
-    const stored = new Set(await idsIn(space.tableName))
-    return { space, ids: (await idsIn(TABLE_NAME)).filter(id => !stored.has(id)) }
+    const idsIn = async (name: string, where: string) => (await withTable(db, name, table => table.query().where(where).select(['id']).toArray()) as Array<{ id: string }>).map(({ id }) => id)
+    const stored = new Set(await idsIn(space.tableName, `${filter} AND vector IS NOT NULL`))
+    return { space, ids: (await idsIn(TABLE_NAME, filter)).filter(id => !stored.has(id)) }
   })
 }
 
@@ -1464,7 +1718,7 @@ async function removeDocumentsInternal(projectPath: string, ids: string[]): Prom
     return false
   }
   for (const id of ids) {
-    try { fs.rmSync(knowledgeCopyPath(getProjectDataRoot(projectPath), id), { force: true }) }
+    try { removeKnowledgeCopy(getProjectDataRoot(projectPath), id) }
     catch (error) { console.warn('[AI Novel VectorStore] 资料已删除，副本文件没删掉:', error) }
   }
   return true
@@ -1569,7 +1823,11 @@ async function searchInternal(
           const scope = corpusFilter && await tableSupportsField(vectorTable, 'corpusKind') ? corpusFilter : undefined
           const results = await currentCopyHits(projectStorageRoot, documents, {
             topK, ranked: (count, stale) => {
-              const filters = [scope, withoutDocuments(stale)].filter(Boolean)
+              const filters = [
+                scope,
+                active.tableName === TABLE_NAME ? 'vector IS NOT NULL' : undefined,
+                withoutDocuments(stale),
+              ].filter(Boolean)
               const query = vectorTable.search(vector.queryVector).limit(count)
               return (filters.length ? query.where(filters.join(' AND ')) : query).toArray()
             },
@@ -1879,6 +2137,7 @@ export interface DocumentIntegrity {
   corpusKind: KnowledgeCorpusKind
   chunkCount: number
   chunkSetHash: string
+  canonicalComplete: boolean
   complete: boolean
   embeddingGenerations: Array<{
     generation: number | null
@@ -1886,6 +2145,7 @@ export interface DocumentIntegrity {
     status: EmbeddingSpaceStatus | 'unregistered'
     chunkCount: number
     complete: boolean
+    unavailable: boolean
   }>
 }
 
@@ -1893,52 +2153,196 @@ export function hashCanonicalChunkSet(chunks: readonly string[]): string {
   return createHash('sha256').update(JSON.stringify(chunks), 'utf8').digest('hex')
 }
 
+const INTEGRITY_QUERY_BATCH_SIZE = 200
+
+function columnIdFilter(column: string, ids: readonly string[]): string {
+  const values = ids.map(id => `'${id.replace(/'/g, "''")}'`)
+  return values.length === 1 ? `${column} = ${values[0]}` : `${column} IN (${values.join(', ')})`
+}
+
+async function queryBatchRows<T>(
+  table: lancedb.Table,
+  column: string,
+  ids: readonly string[],
+  select?: string[],
+  extraFilter?: string,
+): Promise<T[]> {
+  const baseFilter = columnIdFilter(column, ids)
+  const where = extraFilter ? `(${baseFilter}) AND (${extraFilter})` : baseFilter
+  const query = table.query().filter(where)
+  return (select ? await query.select(select).toArray() : await query.toArray()) as T[]
+}
+
+export async function areCanonicalDocumentsIntact(
+  projectPath: string,
+  docIds: readonly string[],
+): Promise<Map<string, boolean>> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => areCanonicalDocumentsIntactInternal(projectPath, docIds))
+}
+
+async function areCanonicalDocumentsIntactInternal(
+  projectPath: string,
+  docIds: readonly string[],
+): Promise<Map<string, boolean>> {
+  const uniqueIds = [...new Set(docIds)]
+  const result = new Map<string, boolean>()
+  if (uniqueIds.length === 0) return result
+
+  const db = await getConnection(projectPath)
+  const tableNames = await db.tableNames()
+  if (!tableNames.includes(TABLE_NAME) || !tableNames.includes(DOCS_TABLE_NAME)) {
+    for (const docId of uniqueIds) result.set(docId, false)
+    return result
+  }
+
+  type CanonicalStructureRow = {
+    id: unknown
+    docId: string
+    chunkIndex: unknown
+    totalChunks: unknown
+    corpusKind?: KnowledgeCorpusKind
+  }
+  type DocumentStructureRow = {
+    id: string
+    chunkCount: unknown
+    corpusKind?: KnowledgeCorpusKind
+  }
+
+  const docsTable = await db.openTable(DOCS_TABLE_NAME)
+  let chunksTable: lancedb.Table | undefined
+  try {
+    await ensureCorpusKindColumn(docsTable)
+
+    for (let start = 0; start < uniqueIds.length; start += INTEGRITY_QUERY_BATCH_SIZE) {
+      const batch = uniqueIds.slice(start, start + INTEGRITY_QUERY_BATCH_SIZE)
+      const docRows = await queryBatchRows<DocumentStructureRow>(
+        docsTable,
+        'id',
+        batch,
+        ['id', 'chunkCount', 'corpusKind'],
+      )
+      const documentRowsByDoc = new Map<string, DocumentStructureRow[]>()
+      for (const row of docRows) {
+        const list = documentRowsByDoc.get(row.id)
+        if (list) list.push(row)
+        else documentRowsByDoc.set(row.id, [row])
+      }
+
+      const presentBatchIds = batch.filter(docId => (documentRowsByDoc.get(docId)?.length ?? 0) === 1)
+      if (presentBatchIds.length === 0) {
+        for (const docId of batch) result.set(docId, false)
+        continue
+      }
+
+      if (!chunksTable) {
+        chunksTable = await db.openTable(TABLE_NAME)
+        await ensureCorpusKindColumn(chunksTable)
+      }
+      const docFilter = columnIdFilter('`docId`', presentBatchIds)
+      const chunkRows = await queryBatchRows<CanonicalStructureRow>(
+        chunksTable,
+        '`docId`',
+        presentBatchIds,
+        ['id', 'docId', 'chunkIndex', 'totalChunks', 'corpusKind'],
+      )
+      const nullTextDocIds = new Set<string>()
+      if (await chunksTable.countRows(`(${docFilter}) AND text IS NULL`) > 0) {
+        const nullRows = await queryBatchRows<{ docId?: unknown }>(
+          chunksTable,
+          '`docId`',
+          presentBatchIds,
+          ['docId'],
+          'text IS NULL',
+        )
+        for (const row of nullRows) {
+          if (typeof row.docId === 'string') nullTextDocIds.add(row.docId)
+        }
+      }
+
+      const chunkRowsByDoc = new Map<string, CanonicalStructureRow[]>()
+      for (const row of chunkRows) {
+        const list = chunkRowsByDoc.get(row.docId)
+        if (list) list.push(row)
+        else chunkRowsByDoc.set(row.docId, [row])
+      }
+
+      for (const docId of batch) {
+        const documentRows = documentRowsByDoc.get(docId) ?? []
+        const rawChunks = chunkRowsByDoc.get(docId) ?? []
+        const document = documentRows[0]
+        const corpusKind = document?.corpusKind ?? rawChunks[0]?.corpusKind ?? 'unknown'
+        const ordered = [...rawChunks].sort((left, right) => Number(left.chunkIndex) - Number(right.chunkIndex))
+        const intact = !nullTextDocIds.has(docId)
+          && documentRows.length === 1
+          && ordered.length > 0
+          && document?.chunkCount === ordered.length
+          && new Set(ordered.map(row => row.id)).size === ordered.length
+          && ordered.every((row, index) => (
+            typeof row.id === 'string'
+            && row.id.length > 0
+            && row.chunkIndex === index
+            && row.totalChunks === ordered.length
+            && (row.corpusKind ?? 'unknown') === corpusKind
+          ))
+        result.set(docId, intact)
+      }
+    }
+    return result
+  } finally {
+    chunksTable?.close()
+    docsTable.close()
+  }
+}
+
+export async function getDocumentsIntegrity(
+  projectPath: string,
+  docIds: readonly string[],
+): Promise<Map<string, DocumentIntegrity | null>> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => getDocumentsIntegrityInternal(projectPath, docIds))
+}
+
 export async function getDocumentIntegrity(
   projectPath: string,
   docId: string,
 ): Promise<DocumentIntegrity | null> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => getDocumentIntegrityInternal(projectPath, docId))
+  const map = await getDocumentsIntegrity(projectPath, [docId])
+  return map.get(docId) ?? null
 }
 
-async function getDocumentIntegrityInternal(
+async function getDocumentsIntegrityInternal(
   projectPath: string,
-  docId: string,
-): Promise<DocumentIntegrity | null> {
+  docIds: readonly string[],
+): Promise<Map<string, DocumentIntegrity | null>> {
+  const uniqueIds = [...new Set(docIds)]
+  const result = new Map<string, DocumentIntegrity | null>()
+  if (uniqueIds.length === 0) return result
+
   const db = await getConnection(projectPath)
   const stored = storedRegistry(projectPath, await db.tableNames())
   const tableNames = await db.tableNames()
-  const escapedId = docId.replace(/'/g, "''")
-  let chunkRows: Array<{ id: string; chunkIndex: number; totalChunks: number; text: string; corpusKind?: KnowledgeCorpusKind }> = []
-  if (tableNames.includes(TABLE_NAME)) {
-    const chunksTable = await db.openTable(TABLE_NAME)
-    await ensureCorpusKindColumn(chunksTable)
-    chunkRows = await chunksTable.query()
-      .filter(`\`docId\` = '${escapedId}'`)
-      .select(['id', 'chunkIndex', 'totalChunks', 'text', 'corpusKind'])
-      .toArray() as typeof chunkRows
+
+  type CanonicalChunkIntegrityRow = {
+    id: string
+    docId: string
+    chunkIndex: number
+    totalChunks: number
+    text: string
+    corpusKind?: KnowledgeCorpusKind
   }
-  let documentRows: Array<{ id: string; chunkCount: number; corpusKind?: KnowledgeCorpusKind }> = []
-  if (tableNames.includes(DOCS_TABLE_NAME)) {
-    const docsTable = await db.openTable(DOCS_TABLE_NAME)
-    await ensureCorpusKindColumn(docsTable)
-    documentRows = await docsTable.query()
-      .filter(`id = '${escapedId}'`)
-      .select(['id', 'chunkCount', 'corpusKind'])
-      .toArray() as typeof documentRows
+  type DocumentIntegrityRow = {
+    id: string
+    chunkCount: number
+    corpusKind?: KnowledgeCorpusKind
   }
-  const ordered = [...chunkRows].sort((left, right) => left.chunkIndex - right.chunkIndex)
-  const document = documentRows[0]
-  const corpusKind = document?.corpusKind ?? ordered[0]?.corpusKind ?? 'unknown'
-  const canonicalComplete = documentRows.length === 1
-    && ordered.length > 0
-    && document?.chunkCount === ordered.length
-    && new Set(ordered.map(row => row.id)).size === ordered.length
-    && ordered.every((row, index) => (
-      row.chunkIndex === index
-      && row.totalChunks === ordered.length
-      && (row.corpusKind ?? 'unknown') === corpusKind
-      && typeof row.text === 'string'
-    ))
+  type EmbeddingIntegrityRow = {
+    id?: unknown
+    docId?: unknown
+    chunkIndex?: unknown
+    totalChunks?: unknown
+    text?: unknown
+    vector?: unknown
+    corpusKind?: KnowledgeCorpusKind
+  }
 
   const registry = stored ?? await inferLegacyRegistry(db, tableNames)
   const registeredByTable = new Map(registry.spaces.map(space => [space.tableName, space] as const))
@@ -1948,59 +2352,199 @@ async function getDocumentIntegrityInternal(
   for (const space of registry.spaces) {
     physicalEmbeddingTables.add(space.tableName)
   }
-  const canonicalByIndex = new Map(ordered.map(row => [row.chunkIndex, row] as const))
-  const embeddingGenerations: DocumentIntegrity['embeddingGenerations'] = []
-  for (const tableName of [...physicalEmbeddingTables].sort()) {
-    let rows: Array<{
-      id?: unknown
-      chunkIndex?: unknown
-      totalChunks?: unknown
-      text?: unknown
-      vector?: unknown
-      corpusKind?: KnowledgeCorpusKind
-    }> = []
-    if (tableNames.includes(tableName)) {
-      const table = await db.openTable(tableName)
-      await ensureCorpusKindColumn(table)
-      rows = await table.query()
-        .filter(`\`docId\` = '${escapedId}'`)
-        .toArray() as typeof rows
+  const sortedEmbeddingTables = [...physicalEmbeddingTables].sort()
+
+  let chunksTable: lancedb.Table | undefined
+  let docsTable: lancedb.Table | undefined
+  const openedEmbeddingTables = new Map<string, lancedb.Table>()
+  const failedEmbeddingTables = new Set<string>()
+  let canonicalHasVector = false
+  try {
+    if (tableNames.includes(TABLE_NAME)) {
+      chunksTable = await db.openTable(TABLE_NAME)
+      await ensureCorpusKindColumn(chunksTable)
+      canonicalHasVector = await tableSupportsField(chunksTable, 'vector')
     }
-    const registered = registeredByTable.get(tableName)
-    const matchesCanonical = canonicalComplete
-      && !!registered
-      && new Set(rows.map(row => row.chunkIndex)).size === rows.length
-      && rows.every(row => {
-        const canonical = canonicalByIndex.get(row.chunkIndex as number)
-        return canonical !== undefined
-          && row.totalChunks === ordered.length
-          && row.id === canonical.id
-          && row.text === canonical.text
-          && (row.corpusKind ?? 'unknown') === corpusKind
-          && vectorIsUsable(row.vector, registered.vectorDimension)
-      })
-    embeddingGenerations.push({
-      generation: registered?.generation ?? null,
-      tableName,
-      status: registered?.status ?? 'unregistered',
-      chunkCount: rows.length,
-      complete: rows.length === 0 || matchesCanonical,
-    })
-  }
-  if (
-    documentRows.length === 0
-    && chunkRows.length === 0
-    && embeddingGenerations.every(generation => generation.chunkCount === 0)
-  ) return null
-  return {
-    docId,
-    corpusKind,
-    chunkCount: ordered.length,
-    chunkSetHash: hashCanonicalChunkSet(ordered.map(row => row.text)),
-    complete: canonicalComplete && embeddingGenerations.every(generation => (
-      generation.status === 'building' || generation.complete
-    )),
-    embeddingGenerations,
+    if (tableNames.includes(DOCS_TABLE_NAME)) {
+      docsTable = await db.openTable(DOCS_TABLE_NAME)
+      await ensureCorpusKindColumn(docsTable)
+    }
+    for (const tableName of sortedEmbeddingTables) {
+      if (tableName === TABLE_NAME) continue
+      if (!tableNames.includes(tableName)) {
+        failedEmbeddingTables.add(tableName)
+        continue
+      }
+      try {
+        const table = await db.openTable(tableName)
+        try {
+          await ensureCorpusKindColumn(table)
+          openedEmbeddingTables.set(tableName, table)
+        } catch (error) {
+          table.close()
+          throw error
+        }
+      } catch (error) {
+        failedEmbeddingTables.add(tableName)
+        console.warn(`[AI Novel VectorStore] 向量表 ${tableName} 打不开，跳过完整性检查:`, error)
+      }
+    }
+
+    for (let start = 0; start < uniqueIds.length; start += INTEGRITY_QUERY_BATCH_SIZE) {
+      const batch = uniqueIds.slice(start, start + INTEGRITY_QUERY_BATCH_SIZE)
+
+      const chunkRowsByDoc = new Map<string, CanonicalChunkIntegrityRow[]>()
+      if (chunksTable) {
+        const rows = await queryBatchRows<CanonicalChunkIntegrityRow>(
+          chunksTable,
+          '`docId`',
+          batch,
+          ['id', 'docId', 'chunkIndex', 'totalChunks', 'text', 'corpusKind'],
+        )
+        for (const row of rows) {
+          const list = chunkRowsByDoc.get(row.docId)
+          if (list) list.push(row)
+          else chunkRowsByDoc.set(row.docId, [row])
+        }
+      }
+
+      const documentRowsByDoc = new Map<string, DocumentIntegrityRow[]>()
+      if (docsTable) {
+        const rows = await queryBatchRows<DocumentIntegrityRow>(
+          docsTable,
+          'id',
+          batch,
+          ['id', 'chunkCount', 'corpusKind'],
+        )
+        for (const row of rows) {
+          const list = documentRowsByDoc.get(row.id)
+          if (list) list.push(row)
+          else documentRowsByDoc.set(row.id, [row])
+        }
+      }
+
+      const embeddingRowsByTable = new Map<string, Map<string, EmbeddingIntegrityRow[]>>()
+      for (const tableName of sortedEmbeddingTables) {
+        const byDoc = new Map<string, EmbeddingIntegrityRow[]>()
+        if (tableName === TABLE_NAME) {
+          if (chunksTable && canonicalHasVector) {
+            const fetched = await queryBatchRows<EmbeddingIntegrityRow>(
+              chunksTable,
+              '`docId`',
+              batch,
+              ['id', 'docId', 'chunkIndex', 'totalChunks', 'text', 'corpusKind', 'vector'],
+              'vector IS NOT NULL',
+            )
+            for (const row of fetched) {
+              if (row.vector === null || row.vector === undefined) continue
+              const docKey = typeof row.docId === 'string' ? row.docId : ''
+              if (!docKey) continue
+              const list = byDoc.get(docKey)
+              if (list) list.push(row)
+              else byDoc.set(docKey, [row])
+            }
+          }
+        } else {
+          const table = openedEmbeddingTables.get(tableName)
+          if (table) {
+            try {
+              const fetched = await queryBatchRows<EmbeddingIntegrityRow>(
+                table,
+                '`docId`',
+                batch,
+                ['id', 'docId', 'chunkIndex', 'totalChunks', 'text', 'corpusKind', 'vector'],
+              )
+              for (const row of fetched) {
+                const docKey = typeof row.docId === 'string' ? row.docId : ''
+                if (!docKey) continue
+                const list = byDoc.get(docKey)
+                if (list) list.push(row)
+                else byDoc.set(docKey, [row])
+              }
+            } catch (error) {
+              console.warn(`[AI Novel VectorStore] 向量表 ${tableName} 查询失败，跳过完整性检查:`, error)
+              failedEmbeddingTables.add(tableName)
+              table.close()
+              openedEmbeddingTables.delete(tableName)
+            }
+          }
+        }
+        embeddingRowsByTable.set(tableName, byDoc)
+      }
+
+      for (const docId of batch) {
+        const chunkRows = chunkRowsByDoc.get(docId) ?? []
+        const documentRows = documentRowsByDoc.get(docId) ?? []
+        const ordered = [...chunkRows].sort((left, right) => left.chunkIndex - right.chunkIndex)
+        const document = documentRows[0]
+        const corpusKind = document?.corpusKind ?? ordered[0]?.corpusKind ?? 'unknown'
+        const canonicalComplete = documentRows.length === 1
+          && ordered.length > 0
+          && document?.chunkCount === ordered.length
+          && new Set(ordered.map(row => row.id)).size === ordered.length
+          && ordered.every((row, index) => (
+            row.chunkIndex === index
+            && row.totalChunks === ordered.length
+            && (row.corpusKind ?? 'unknown') === corpusKind
+            && typeof row.text === 'string'
+          ))
+
+        const canonicalByIndex = new Map(ordered.map(row => [row.chunkIndex, row] as const))
+        const embeddingGenerations: DocumentIntegrity['embeddingGenerations'] = []
+        for (const tableName of sortedEmbeddingTables) {
+          const rows = embeddingRowsByTable.get(tableName)?.get(docId) ?? []
+          const registered = registeredByTable.get(tableName)
+          const tableUnavailable = failedEmbeddingTables.has(tableName)
+          const activeTableFailed = registered !== undefined
+            && (registered.status === 'active' || registered.generation === registry.activeGeneration)
+            && tableUnavailable
+          const matchesCanonical = canonicalComplete
+            && !!registered
+            && new Set(rows.map(row => row.chunkIndex)).size === rows.length
+            && rows.every(row => {
+              const canonical = canonicalByIndex.get(row.chunkIndex as number)
+              return canonical !== undefined
+                && row.totalChunks === ordered.length
+                && row.id === canonical.id
+                && row.text === canonical.text
+                && (row.corpusKind ?? 'unknown') === corpusKind
+                && vectorIsUsable(row.vector, registered.vectorDimension)
+            })
+          embeddingGenerations.push({
+            generation: registered?.generation ?? null,
+            tableName,
+            status: registered?.status ?? 'unregistered',
+            chunkCount: rows.length,
+            complete: !activeTableFailed && (rows.length === 0 || matchesCanonical),
+            unavailable: tableUnavailable,
+          })
+        }
+        if (
+          documentRows.length === 0
+          && chunkRows.length === 0
+          && embeddingGenerations.every(generation => generation.chunkCount === 0)
+        ) {
+          result.set(docId, null)
+          continue
+        }
+        result.set(docId, {
+          docId,
+          corpusKind,
+          chunkCount: ordered.length,
+          chunkSetHash: hashCanonicalChunkSet(ordered.map(row => row.text)),
+          canonicalComplete,
+          complete: canonicalComplete && embeddingGenerations.every(generation => (
+            generation.status === 'building' || generation.complete
+          )),
+          embeddingGenerations,
+        })
+      }
+    }
+    return result
+  } finally {
+    for (const table of openedEmbeddingTables.values()) table.close()
+    docsTable?.close()
+    chunksTable?.close()
   }
 }
 
